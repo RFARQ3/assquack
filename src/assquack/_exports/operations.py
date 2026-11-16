@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import duckdb
@@ -15,6 +17,8 @@ from assquack._storage.tables import TableReference
 
 if TYPE_CHECKING:
     from assquack._result import AssquackResult
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def export_result(
@@ -62,11 +66,22 @@ def write_exports(
     skip_completed: bool = False,
 ) -> None:
     """Record each successful output so retries preserve partial progress."""
-    for destination, target in exports:
+    for index, (destination, target) in enumerate(exports, start=1):
+        # Target positions distinguish outputs without exposing URI credentials.
+        context = (index, len(exports), target.format, asset_id, source.sql, run_id)
         if skip_completed and metadata.has_export(
             run_id, target.resolved_uri, target.destination_fingerprint
         ):
+            _LOGGER.info(
+                "Export %d/%d skipped (recorded): %s asset=%s table=%s publication=%s",
+                *context,
+            )
             continue
+        started = perf_counter()
+        _LOGGER.info(
+            "Export %d/%d started [format=%s asset=%s table=%s publication=%s]",
+            *context,
+        )
         destination.export(connection, source, target)
         metadata.record_export(
             run_id=run_id,
@@ -79,4 +94,10 @@ def write_exports(
             format_name=target.format,
             role=target.role,
             options=target.options,
+        )
+        _LOGGER.info(
+            "Export %d/%d completed: %s asset=%s table=%s publication=%s rows=%d ms=%d",
+            *context,
+            row_count,
+            int((perf_counter() - started) * 1000),
         )

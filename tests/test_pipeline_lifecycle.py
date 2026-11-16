@@ -128,3 +128,44 @@ def test_pipeline_records_and_reraises_cancellation_from_materialize(
             "SELECT status, failed_stage, error_type, outcome FROM assquack_meta.runs"
         ).fetchone() == ("failed", "materialize", "CancelledError", "failed")
     assert not ACTIVE_RUNS
+
+
+@pytest.mark.parametrize("exports_enabled", [True, False])
+def test_resolve_keeps_prepared_exports_on_the_run_until_pipeline_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exports_enabled: bool
+):
+    config = AssquackConfig(
+        home=tmp_path, exports=str(tmp_path / "exports") if exports_enabled else None
+    )
+    original_resolve = pipeline.resolve
+    runs = []
+    calls = 0
+
+    def inspect_resolved_run(run, resources):
+        assert run.export_targets == ()
+        assert original_resolve(run, resources) is None
+        assert len(run.export_targets) == (1 if exports_enabled else 0)
+        for destination, target in run.export_targets:
+            assert destination._resolved is not None
+            assert target.resolved_uri == str(tmp_path / "exports/lifecycle.parquet")
+        runs.append(run)
+
+    @asset("main.lifecycle", export="lifecycle.parquet")
+    def source():
+        nonlocal calls
+        calls += 1
+        return [{"id": 1}]
+
+    monkeypatch.setattr(pipeline, "resolve", inspect_resolved_run)
+    first = asyncio.run(source.cache_first()(assquack_config=config))
+    cached = asyncio.run(source.cache_first()(assquack_config=config))
+
+    assert calls == 1
+    assert not first.cached and cached.cached
+    assert cached.run_id == first.run_id
+    assert (tmp_path / "exports/lifecycle.parquet").exists() == exports_enabled
+    for run in runs:
+        assert run.outcome == "success"
+        assert run.export_status == ("success" if exports_enabled else "skipped")
+        for destination, _ in run.export_targets:
+            assert destination._resolved is None

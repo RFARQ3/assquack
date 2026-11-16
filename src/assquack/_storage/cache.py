@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 import duckdb
@@ -7,6 +8,8 @@ import duckdb
 from assquack._storage.metadata import MetadataRepository
 from assquack._storage.records import PublicationRecord
 from assquack._storage.tables import TableReference, table_exists
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def find_cached_run(
@@ -18,15 +21,18 @@ def find_cached_run(
     expiration: timedelta | None = None,
 ) -> PublicationRecord | None:
     latest = metadata.find_current_publication(table)
-    if (
-        latest is None
-        or latest.asset_id != asset_id
-        or not table_exists(connection, table)
-    ):
-        return None
-    if expiration is not None and _is_expired(latest, expiration):
-        return None
-    return latest
+    if latest is None:
+        reason = "no current publication"
+    elif latest.asset_id != asset_id:
+        reason = "current publication belongs to another asset identity"
+    elif not table_exists(connection, table):
+        reason = "published table is missing"
+    elif expiration is not None and _is_expired(latest, expiration):
+        reason = "publication expired"
+    else:
+        return latest
+    _LOGGER.debug("Cache miss: %s [asset=%s table=%s]", reason, asset_id, table.sql)
+    return None
 
 
 def _is_expired(run: PublicationRecord, expiration: timedelta) -> bool:

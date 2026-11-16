@@ -1,12 +1,47 @@
 # Request snapshots and run stages
 
 Status: **Complete**
-Last updated: 2026-11-09
+Last updated: 2026-11-16
 Epic: 01 MVP
 Phase: 08
 Related docs: [Architecture proposal](../../reviews/2026-11-06-architecture-and-run-flow.md), [Lifecycle](../../materialization-lifecycle.md)
 
 ## Implementation direction
+
+### Prepared exports on the run — 16 November 2026
+
+Keep resolved state together on `AssquackRun`: `resolve(run, resources)` populates
+`run.export_targets` alongside identity and cache state and returns nothing. The
+pipeline reads those targets and calls `export(run)`. The existing `ExitStack`
+continues to retain destinations and cache-hit locks until pipeline cleanup.
+Execution order and the logging stage contexts remain unchanged.
+
+Validation: **54 targeted tests passed**, including fresh and cached exports,
+disabled exports, retained destination release, lifecycle failures and logging.
+Ruff lint, changed-file formatting, full Pyright, documentation links and
+whitespace checks pass. Independent review found no outstanding correctness or
+readability issues.
+
+### Operational logging — 16 November 2026
+
+Expose cache decisions and pipeline stage boundaries through standard Python
+logging under `assquack`. INFO records identify the invocation, asset and table,
+report elapsed time and available counts, and distinguish committed publication
+from export and overall completion. DEBUG adds cache-miss reasons and fragment
+detail. Preserve execution and cache semantics, avoid payloads and credentials,
+and configure no handlers in the library. Validate with offline captured-log
+tests, existing lifecycle tests, lint, typing and documentation checks.
+
+Implemented and reviewed: nine captured-log tests cover cache reuse and miss
+reasons, rollback without false success, export completion and skips, payload
+exclusion, incomplete fragments, and contended/reentrant lock release. The full
+offline suite reports **508 passed, 8 skipped and 5 existing failures**. All five
+failures reproduce against unchanged HEAD source: two authentication tests expect
+wrapped exceptions despite native passthrough, two require unavailable NumPy,
+and one requires unavailable pytz. Optional pandas/Arrow tests are skipped.
+Ruff lint, changed-file formatting, Pyright, Markdown links and whitespace checks
+pass. Logging adds no periodic heartbeat; detailed limits and activation guidance
+are in [Operational Logging](../../materialization-lifecycle.md#operational-logging).
 
 ### Compact run diagnostics - 9 November 2026
 

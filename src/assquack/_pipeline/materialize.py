@@ -30,16 +30,24 @@ async def materialize(run: AssquackRun) -> None:
             target_bytes=ceil(
                 Decimal(str(run.config.ingestion.fragment_target_mb)) * 1_000_000
             ),
+            run_id=run.id,
         )
         with database_operation(run.config):
             run.repository.claim_run_fragments(run.id)
 
         # Producer code may await or call other assets. No database lock spans it.
+        run.log("Producer call started")
         value = run.request.fn(*run.request.arguments, **run.request.keyword_arguments)
         if inspect.isawaitable(value):
             value = await value
+        run.log(
+            "Producer returned; capturing output (lazy inputs execute during capture)"
+        )
         run.row_count = await write_fragments(value, writer, run.config)
         run.fragments = writer.finish()
+        run.log(
+            "Capture completed: rows=%d fragments=%d", run.row_count, len(run.fragments)
+        )
     finally:
         if writer is not None:
             try:

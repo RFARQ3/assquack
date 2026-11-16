@@ -31,7 +31,10 @@ producer argument mutations remain visible to the caller. Resolve fixes identity
 and paths before producer execution. Keep configuration unchanged during an active
 call; see [argument behaviour](developer-api.md#call-arguments-and-execution).
 
-`AssquackRun` exists before cache lookup and holds execution state separately:
+`AssquackRun` exists before cache lookup and holds execution state separately.
+Resolve populates its identity, cache result and prepared `export_targets` in
+place. Later stages read that same run; the coordinator retains export resources
+in its `ExitStack` until cleanup finishes.
 
 | Stage | Work | Metadata saved |
 | --- | --- | --- |
@@ -53,6 +56,51 @@ Materialize, Stage and Publish are skipped. Missing exports use the existing
 publication's run ID and timestamp, without renewing its TTL. The connection lock
 keeps the selected table stable through cache-hit exports. Fresh producer execution
 holds no database lock across an await.
+
+## Operational Logging
+
+Assquack uses standard Python loggers below `assquack`. The application owns
+handlers, formatting and filtering. For a standalone script:
+
+```python
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("assquack").setLevel(logging.INFO)
+```
+
+At INFO, each call reports stage starts and completions, elapsed milliseconds,
+cache hit/miss/disabled decisions, completed capture counts, committed publication,
+export starts/completions/skips and overall completion after cleanup. A cache hit
+explicitly says that materialization is skipped and includes both the current
+invocation ID (`run`) and the reused publication ID (`publication`). No producer,
+staging or publication work runs on that path. Export skips mean that Assquack
+found a completed export manifest; they do not verify the external file contents.
+
+Set the `assquack` logger to DEBUG for the reason behind a cache miss (no
+publication, different asset identity, missing table or expired publication) and
+each completed fragment's index and row count. Any application handler must
+also allow DEBUG. These details use existing execution state without extra
+source queries. Pipeline records include the asset identity, qualified table and
+invocation ID once resolution has established them. Export records use the
+publication ID and output position rather than destination URIs.
+
+Producer return does not mean source extraction is finished: generators and lazy
+DuckDB relations execute during capture. Stage-start messages show where work
+began, but there is no periodic heartbeat or percentage progress during a long
+producer call, native query, COPY or inference operation. Native fragment events
+appear after COPY returns and each output is registered. Contention through
+`database_operation` logs waiting and acquisition with catalog and elapsed time;
+direct internal lock acquisitions, including native fragment capture, do not.
+
+Publication completion is logged after its transaction commits. Later export
+failure does not undo that publication. Failures retain their original traceback
+and add stage, invocation, asset and table context. New progress messages exclude
+row contents, bound arguments, SQL statements and credential-bearing paths.
+Existing exception tracebacks remain unchanged and can contain details from
+producer or third-party errors. Resolution failures before identity is available
+use `unresolved` identifiers. Hard process termination cannot guarantee a final
+failure or completion message.
 
 ## Storage Boundaries
 

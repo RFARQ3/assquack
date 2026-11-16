@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import logging
 import os
 import re
 from collections.abc import AsyncIterable, Iterable, Mapping
@@ -28,6 +29,7 @@ class FragmentFile:
 
 
 _UNSAFE_PARTITION_VALUE = re.compile(r"[^A-Za-z0-9_.-]+")
+_LOGGER = logging.getLogger(__name__)
 
 
 def fragment_run_directory(
@@ -47,7 +49,9 @@ def fragment_run_directory(
 class NDJSONFragmentWriter:
     """Write JSON-shaped rows into bounded, completed local fragments."""
 
-    def __init__(self, directory: Path, *, target_bytes: int) -> None:
+    def __init__(
+        self, directory: Path, *, target_bytes: int, run_id: str | None = None
+    ) -> None:
         if target_bytes < 1:
             raise ValueError("Fragment target_bytes must be positive.")
 
@@ -60,6 +64,7 @@ class NDJSONFragmentWriter:
         self._fragments: list[FragmentFile] = []
         self._finished = False
         self._copy_index = 0
+        self._run_id = run_id
 
         # Existing evidence may outlive its catalog; never reuse a run directory.
         directory.mkdir(parents=True, exist_ok=False)
@@ -216,6 +221,12 @@ class NDJSONFragmentWriter:
         partial_path.replace(completed_path)
         self._fragments.append(
             FragmentFile(index=index, path=str(completed_path), row_count=row_count)
+        )
+        _LOGGER.debug(
+            "Fragment completed: index=%d rows=%d [run=%s]",
+            index,
+            row_count,
+            self._run_id,
         )
 
 

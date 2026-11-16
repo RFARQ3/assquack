@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -16,6 +18,8 @@ from assquack._storage.records import PublicationRecord
 from assquack._storage.tables import TableReference
 
 if TYPE_CHECKING:
+    from assquack._exports.destinations import ExportDestination
+    from assquack._exports.models import ExportTarget
     from assquack._pipeline.resolve import ResolvedAsset
 
 StageName = Literal["resolve", "materialize", "stage", "publish", "export"]
@@ -45,6 +49,7 @@ class AssquackRun:
     candidate_table: TableReference | None = None
     fragments: list[FragmentFile] = field(default_factory=list[FragmentFile])
     row_count: int = 0
+    export_targets: tuple[tuple[ExportDestination, ExportTarget], ...] = ()
     export_status: StageStatus = "unstarted"
     outcome: Literal["running", "success", "failed"] = "running"
     failed_stage: StageName | None = None
@@ -85,6 +90,29 @@ class AssquackRun:
             with database_operation(self.config):
                 self.repository.save_run_state(self)
 
+    def log(self, message: str, *args: object) -> None:
+        """Keep invocation identifiers visible with ordinary application formatters."""
+        _LOGGER.info(
+            message + " [asset=%s table=%s run=%s]",
+            *args,
+            self.asset.asset_id if self.asset else "unresolved",
+            self.asset.table.sql if self.asset else "unresolved",
+            self.run_id or "unresolved",
+        )
+
+    @contextmanager
+    def stage(self, name: StageName) -> Generator[None, None, None]:
+        started = perf_counter()
+        self.log("Stage %s started", name)
+        try:
+            yield
+        except BaseException as error:
+            self.fail(name, error)
+            raise
+        self.log(
+            "Stage %s completed in %d ms", name, int((perf_counter() - started) * 1000)
+        )
+
     def fail(self, stage: StageName | None, error: BaseException) -> None:
         """Record the failed stage without replacing the original exception."""
         if stage == "export":
@@ -97,7 +125,16 @@ class AssquackRun:
             f"Assquack {stage or 'final state save'} failed "
             f"for run {self.run_id or '(not yet identified)'}"
         )
-        _LOGGER.error("%s failed for run %s", stage, self.run_id, exc_info=True)
+        _LOGGER.error(
+            "%s failed after %d ms [asset=%s table=%s run=%s error_type=%s]",
+            stage or "Final state save",
+            self.duration_ms,
+            self.asset.asset_id if self.asset else "unresolved",
+            self.asset.table.sql if self.asset else "unresolved",
+            self.run_id or "unresolved",
+            self.error_type,
+            exc_info=True,
+        )
         try:
             if self.persisted:
                 with database_operation(self.config):

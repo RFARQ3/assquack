@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
+from time import perf_counter
 
 import duckdb
 
@@ -16,6 +17,7 @@ from assquack._storage.sql import identifier_key, quote_identifier, quote_litera
 
 ASSQUACK_STORAGE_VERSION = "v1.5.0"
 CONNECTION_LOCK = RLock()
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -151,8 +153,23 @@ def database_operation(
     config: AssquackConfig, *, bootstrap: bool = True
 ) -> Generator[duckdb.DuckDBPyConnection, None, None]:
     """Protect a complete synchronous operation; never await inside this scope."""
-    with CONNECTION_LOCK:
+    started = perf_counter()
+    acquired = CONNECTION_LOCK.acquire(blocking=False)
+    if not acquired:
+        _LOGGER.info(
+            "Waiting for shared database lock [catalog=%s]", database_catalog(config)
+        )
+        CONNECTION_LOCK.acquire()
+    try:
+        if not acquired:
+            _LOGGER.info(
+                "Shared database lock acquired after %d ms [catalog=%s]",
+                int((perf_counter() - started) * 1000),
+                database_catalog(config),
+            )
         yield open_database(config) if bootstrap else connect_database(config)
+    finally:
+        CONNECTION_LOCK.release()
 
 
 @contextmanager

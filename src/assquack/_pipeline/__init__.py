@@ -29,52 +29,38 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
     resources = ExitStack()
     try:
         # 1. Resolve asset identity, check the cache and prepare the export destination.
-        try:
-            exports = resolve(run, resources)
-        except BaseException as error:
-            run.fail("resolve", error)
-            raise
+        with run.stage("resolve"):
+            resolve(run, resources)
 
         # 2. Materialize the asset's data into NDJSON fragment files.
         if run.cached is None:
-            try:
+            with run.stage("materialize"):
                 await materialize(run)
-            except BaseException as error:
-                run.fail("materialize", error)
-                raise
 
         # Hold the database lock through staging (3), publication (4) and export (5).
         with database_operation(run.config) as connection:
             # 3. Stage the fragments using DuckDB's inferred columns and types.
             if run.cached is None:
-                try:
+                with run.stage("stage"):
                     stage(run)
-                except BaseException as error:
-                    run.fail("stage", error)
-                    raise
 
             # 4. Publish the table and its success metadata in one transaction.
             if run.cached is None:
-                try:
-                    with transaction(connection):
-                        publish(run)
-                except BaseException as error:
-                    run.fail("publish", error)
-                    raise
+                with run.stage("publish"), transaction(connection):
+                    publish(run)
+                run.log("Publication committed: rows=%d", run.row_count)
 
             # 5. Export the publication, retaining each completed file's record.
-            try:
-                if exports:
+            with run.stage("export"):
+                if run.export_targets:
                     run.export_status = "running"
                     run.save_state()
-                    export(run, exports)
+                    export(run)
                     run.export_status = "success"
                 else:
                     run.export_status = "skipped"
+                    run.log("Export skipped: no outputs configured")
                 run.save_state()
-            except BaseException as error:
-                run.fail("export", error)
-                raise
 
             # Record successful completion of the overall run.
             try:
@@ -102,6 +88,14 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 "Could not release export destination for run %s",
                 run.run_id,
                 exc_info=True,
+            )
+        if run.outcome == "success":
+            run.log(
+                "Run completed in %d ms: cached=%s rows=%d publication=%s",
+                run.duration_ms,
+                run.cached is not None,
+                run.row_count,
+                run.cached.run_id if run.cached else run.id,
             )
 
 

@@ -10,8 +10,6 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from assquack._errors import MissingAssetSchemaWarning
-from assquack._exports.destinations import ExportDestination
-from assquack._exports.models import ExportTarget
 from assquack._exports.resolution import resolve_exports
 from assquack._options import AssetMode, validate_options, validate_table
 from assquack._request import AssquackRequest
@@ -75,8 +73,8 @@ def resolve_request(request: AssquackRequest) -> ResolvedAsset:
 def resolve(
     run: AssquackRun,
     resources: ExitStack,
-) -> tuple[tuple[ExportDestination, ExportTarget], ...]:
-    """Resolve identifiers, recover metadata, check the cache and prepare exports.
+) -> None:
+    """Populate the run with identifiers, metadata, cached publication and exports.
 
     The caller owns resource release and failure reporting. A cache hit retains the
     database lock in resources so its table cannot change before export finishes.
@@ -88,6 +86,7 @@ def resolve(
         run.resolved, table=replace(run.resolved.table, catalog_name=run.catalog)
     )
     asset = run.resolved
+    run.log("Asset resolved; checking publication cache")
     with database_operation(run.config) as connection:
         run.metadata = MetadataRepository(connection, run.catalog)
         run.repository.save_asset(
@@ -116,6 +115,10 @@ def resolve(
                 table=asset.table,
                 expiration=asset.cache_expiration,
             )
+            if run.cached is None:
+                run.log("Cache miss: materialization required")
+        else:
+            run.log("Cache disabled: materialization required")
         if run.cached is None:
             run.repository.start_run(run.id, asset.asset_id, run.runtime)
             run.persisted = True
@@ -128,13 +131,17 @@ def resolve(
             # Cached calls do no awaited producer work while this lock is held.
             resources.enter_context(database_operation(run.config))
             run.row_count = run.cached.row_count
+            run.log(
+                "Cache hit: skipping materialization; publication=%s rows=%d",
+                run.cached.run_id,
+                run.row_count,
+            )
     outputs = resolve_exports(
         asset.export,
         asset.asset_name,
         run.config.export_destination if asset.export is not None else None,
     )
-    exports = resources.enter_context(outputs)
-    return exports
+    run.export_targets = resources.enter_context(outputs)
 
 
 def resolve_table(table_name: str, asset_name: str) -> TableReference:
