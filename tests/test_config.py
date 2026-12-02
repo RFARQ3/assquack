@@ -221,3 +221,27 @@ def test_default_home_is_current_directory(monkeypatch, tmp_path: Path):
 def test_environment_is_not_a_config_field():
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         AssquackConfig.model_validate({"environment": "dev"})
+
+
+@pytest.mark.parametrize(
+    "field,default",
+    [
+        ("fragment_successful_runs_retained", 1),
+        ("fragment_failed_runs_retained", 3),
+    ],
+)
+def test_fragment_retention_configuration(monkeypatch, field, default):
+    variable = "ASSQUACK_INGESTION__" + field.upper()
+    monkeypatch.delenv(variable, raising=False)
+    assert getattr(IngestionConfig(), field) == default
+    for value in (0, 2, 10):
+        monkeypatch.setenv(variable, str(value))
+        assert getattr(AssquackConfig().ingestion, field) == value
+        assert getattr(IngestionConfig.model_validate({field: value}), field) == value
+    for invalid in ("-1", "1.5", "invalid"):
+        monkeypatch.setenv(variable, invalid)
+        with pytest.raises(ValidationError):
+            AssquackConfig()
+        monkeypatch.delenv(variable)
+        with pytest.raises(ValidationError):
+            IngestionConfig.model_validate({field: invalid})

@@ -81,6 +81,30 @@ asset(
 The implementation may add narrowly scoped options over time, but database
 placement must remain configuration-level rather than a decorator argument.
 
+### Multiple assets writing to the same table
+
+**Assquack allows multiple assets to write to the same table. The last successful
+publication replaces the entire table, including data published by another asset.**
+Different asset names or arguments do not create separate copies of that table.
+
+For example, if asset A publishes to `sales.orders` and asset B then publishes to
+the same table in the same database, the table contains B's data. A's data is not
+merged with B's. For sequential calls, publication follows execution order. For
+concurrent calls, starting first does not guarantee publishing first: whichever
+run successfully publishes last supplies the table. Database writes are serialized
+within one process; separate writer processes are unsupported. See
+[concurrency](storage-model.md#concurrency).
+
+Fragment retention is also shared by that table. By default, after both runs
+finish and cleanup succeeds, only B's successful-run fragments remain. A does not
+keep a separate successful fragment set because it has a different asset identity.
+The three failed-run allowance is shared too. Increasing the
+[retention counts](configuration.md#fragment-retention) keeps more fragment history;
+it does not keep additional versions of the published table.
+
+Use different destination tables when both assets' outputs need to remain
+available independently.
+
 ## Export Aliases
 
 Export declarations use the keyword-only `export=` argument, after `name`.

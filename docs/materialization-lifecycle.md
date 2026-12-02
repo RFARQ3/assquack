@@ -245,36 +245,47 @@ local diagnostic evidence subject to retention.
 
 ### Fragment retention and interrupted runs
 
-After each completed attempt, retain the latest successful run's fragments and
-the latest three failed runs' fragments per asset identity, including bound
-arguments. A failed refresh never removes the last successful run's fragments
-or its published table. Retry always extracts afresh into a new run directory;
-it never resumes or combines earlier fragments.
+After each completed attempt, keep fragments from the latest successful run and
+latest three failed runs for the destination table by default. All asset names
+and arguments writing to the same database, schema and table share this allowance.
+Asset identity still controls caching and identifies the inputs used by each run.
+Publishing another asset to the table replaces its contents and makes the earlier
+successful run's fragments eligible for deletion under the default allowance.
+There is no separate successful-run allowance per asset. See
+[multiple assets writing to the same table](developer-api.md#multiple-assets-writing-to-the-same-table).
+Configure both counts through [ingestion settings](configuration.md#fragment-retention).
+Zero removes that category's fragments after completion. These limits count runs,
+not files or bytes.
 
-Retention uses catalog status and timestamps, not directory or hash ordering.
 Successful runs are ordered by publication time, then runtime; failed attempts
-by runtime. Run IDs break exact timestamp ties deterministically.
-Metadata, published tables, and export artifacts are not deleted by this policy.
+by runtime. Run IDs break exact timestamp ties deterministically. A published run
+whose export failed counts as successful for fragment retention. With a positive
+success count, a failed refresh preserves the latest successful run's fragments.
+The published table, metadata and exports are never deleted by this policy.
+Retries always extract afresh into a new directory.
 
-At the next call for an asset, recovery excludes all process-local active runs
-for its destination, including nested and concurrent captures. Remaining earlier
-`running` attempts are marked failed before cache lookup. Completed stage outcomes
-are retained; a stage left running is marked failed. A committed publication stays
-successful if interruption happened during Export. File pruning happens at exit,
-not during recovery. The
-connection lock protects this check; DuckDB's attachment ownership excludes other
-process writers. Cleanup ignores live and unknown runs. No fragment reuse is
-introduced.
+At the next call for the table, recovery marks interrupted runs across its asset
+identities as failed before cache lookup. It excludes process-local active runs,
+including nested and concurrent captures and runs still exporting. A committed
+publication stays successful if interruption happened during export. Cleanup runs
+at invocation exit, using that invocation's retention settings. Assets writing to
+the same table should use the same settings; conflicting settings are not merged.
+The connection lock protects recovery and cleanup; DuckDB's attachment ownership
+excludes other process writers.
 
-Cleanup only examines exact catalog-owned run directories under the configured
-fragment root, supporting existing UUID and new hash identifiers. New attempts
-record directory ownership only after exclusive creation succeeds, so a failed
-claim never makes an existing orphan eligible for later deletion. Symlinks,
-Windows reparse points, nested directories and unexpected files cause that
-directory to be retained with a warning. Missing directories are harmless.
-Cleanup failures are logged and retried on a later call; they do not change a
-successful publication or replace the original extraction error. Changing the
-fragment root leaves evidence in the old root untouched.
+Each run records its destination table and a JSON snapshot of its selected
+configuration at the start. Cleanup reads the original absolute fragment directory
+from that snapshot, so a later configuration or working-directory change does not
+redirect deletion. Directory ownership is recorded only after exclusive creation
+succeeds. Cleanup
+only examines those owned run directories: unknown files, symlinks, Windows
+reparse points and nested directories are retained with a warning. Missing
+directories are harmless. Cleanup failures are logged and retried on later calls;
+they do not change publication success or hide the original extraction error.
+
+The policy applies to earlier runs recorded with the current metadata schema.
+Older pre-release databases without the required run fields need a fresh database
+path; Assquack reports the incompatibility and does not migrate or delete them.
 
 An empty extraction is a valid replacement. Assquack publishes an empty table
 with only `_qa_run_id` and `_qa_loaded_at`, even when a prior table had source

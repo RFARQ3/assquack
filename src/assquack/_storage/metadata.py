@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -10,7 +11,8 @@ if TYPE_CHECKING:
 
 import duckdb
 
-from assquack._storage.records import AssetRecord, PublicationRecord
+from assquack._config import AssquackConfig
+from assquack._storage.records import AssetRecord, FragmentRunRecord, PublicationRecord
 from assquack._storage.sql import quote_identifier
 from assquack._storage.tables import TableReference
 
@@ -50,14 +52,41 @@ class MetadataRepository:
             ],
         )
 
-    def start_run(self, run_id: str, asset_id: str, runtime: datetime) -> None:
+    def start_run(
+        self,
+        run_id: str,
+        asset_id: str,
+        runtime: datetime,
+        table: TableReference,
+        config: AssquackConfig,
+    ) -> None:
+        # Save plain configuration once; later cleanup must not depend on new
+        # defaults, environment settings or the process's working directory.
+        snapshot = config.model_dump(mode="json", by_alias=True)
+        snapshot["home"] = str(config.home.absolute())
+        snapshot["database_path"] = str(config.resolved_database_path.absolute())
+        snapshot["ingestion"]["fragment_directory"] = str(
+            config.resolved_fragment_directory.absolute()
+        )
+        snapshot["duckdb"]["temp_directory"] = str(
+            config.resolved_temp_directory.absolute()
+        )
+
         self._connection.execute(
             f"""
             INSERT INTO {self._schema}.runs (
-                run_id, asset_id, status, runtime, fragments_owned
-            ) VALUES (?, ?, 'running', ?, false)
+                run_id, asset_id, status, runtime, fragments_owned,
+                schema_name, table_name, config
+            ) VALUES (?, ?, 'running', ?, false, ?, ?, ?)
             """,
-            [run_id, asset_id, runtime],
+            [
+                run_id,
+                asset_id,
+                runtime,
+                table.schema_name,
+                table.table_name,
+                json.dumps(snapshot),
+            ],
         )
 
     def save_run_state(self, run: AssquackRun) -> None:
@@ -118,7 +147,7 @@ class MetadataRepository:
         )
 
     def recover_interrupted_runs(
-        self, asset_id: str, active_run_ids: tuple[str, ...] = ()
+        self, table: TableReference, active_run_ids: tuple[str, ...] = ()
     ) -> None:
         """Mark abandoned attempts failed while holding the shared connection lock."""
 
@@ -135,37 +164,44 @@ class MetadataRepository:
                 error_message = 'Interrupted before completion',
                 error = CASE WHEN status = 'success' THEN error
                     ELSE 'Interrupted before publication completed' END
-            WHERE asset_id = ? AND outcome = 'running'
+            WHERE lower(schema_name) = lower(?) AND lower(table_name) = lower(?)
+                AND outcome = 'running'
                 AND run_id NOT IN (SELECT unnest(?::VARCHAR[]))
             """,
-            [asset_id, list(active_run_ids)],
+            [table.schema_name, table.table_name, list(active_run_ids)],
         )
 
-    def find_obsolete_fragment_runs(self, asset_id: str) -> list[str]:
-        """Select completed attempts outside retention using catalog chronology."""
+    def find_obsolete_fragment_runs(
+        self,
+        table: TableReference,
+        successful_runs: int,
+        failed_runs: int,
+    ) -> list[FragmentRunRecord]:
+        """Find older completed runs across all assets writing to this table."""
 
-        # Keep the latest successful extraction and the latest three failures.
-        # Order successes by publication time and failures by start time.
+        # Active runs do not count towards retention, even after publication.
         rows = self._connection.execute(
             f"""
-            SELECT run_id FROM (
-                SELECT run_id, status, fragments_owned, row_number() OVER (
-                    PARTITION BY status
-                    ORDER BY CASE WHEN status = 'success' THEN materialized_at
-                                  ELSE runtime END DESC, runtime DESC, run_id DESC
+            SELECT run_id, asset_id, asset_name,
+                   config ->> '$.ingestion.fragment_directory' FROM (
+                SELECT r.run_id, r.asset_id, a.asset_name, r.config,
+                       r.status, row_number() OVER (
+                    PARTITION BY r.status
+                    ORDER BY CASE WHEN r.status = 'success' THEN r.materialized_at
+                                  ELSE r.runtime END DESC, r.runtime DESC, r.run_id DESC
                 ) AS position
-                FROM {self._schema}.runs
-                WHERE asset_id = ? AND status IN ('success', 'failed')
-                    AND fragments_owned
+                FROM {self._schema}.runs r
+                JOIN {self._schema}.assets a ON a.asset_id = r.asset_id
+                WHERE lower(r.schema_name) = lower(?) AND lower(r.table_name) = lower(?)
+                    AND r.status IN ('success', 'failed')
+                    AND r.outcome != 'running' AND r.fragments_owned
             )
-            WHERE fragments_owned AND (
-                (status = 'success' AND position > 1)
-                OR (status = 'failed' AND position > 3)
-            )
+            WHERE (status = 'success' AND position > ?)
+                OR (status = 'failed' AND position > ?)
             """,
-            [asset_id],
+            [table.schema_name, table.table_name, successful_runs, failed_runs],
         ).fetchall()
-        return [row[0] for row in rows]
+        return [FragmentRunRecord(row[0], row[1], row[2], Path(row[3])) for row in rows]
 
     def has_export(
         self, run_id: str, resolved_uri: str, destination_fingerprint: str

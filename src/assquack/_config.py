@@ -64,6 +64,17 @@ class IngestionConfig(_ProcessSettings):
         validation_alias="ASSQUACK_INGESTION__FRAGMENT_TARGET_MB",
     )
 
+    fragment_successful_runs_retained: int = Field(
+        default=1,
+        ge=0,
+        validation_alias="ASSQUACK_INGESTION__FRAGMENT_SUCCESSFUL_RUNS_RETAINED",
+    )
+    fragment_failed_runs_retained: int = Field(
+        default=3,
+        ge=0,
+        validation_alias="ASSQUACK_INGESTION__FRAGMENT_FAILED_RUNS_RETAINED",
+    )
+
 
 class SchemaConfig(_ProcessSettings):
     """Select the schema policy used by replace materialization."""

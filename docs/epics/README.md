@@ -87,3 +87,7 @@ from the epic phase when implementors need context.
 - [Developer API](../developer-api.md): public contracts that epics implement.
 - [Storage Model](../storage-model.md): database and metadata contracts.
 - [Configuration](../configuration.md): runtime and Pydantic config contracts.
+
+## Epic 03: Fragment Retention
+
+- [01 Destination Table Fragment Retention](03-fragment-retention/01-table-scoped-retention.md): proposed table-scoped cleanup and configurable retained run counts.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,3 +21,11 @@ class PublicationRecord:
     materialized_at: datetime
     row_count: int
     asset_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FragmentRunRecord:
+    run_id: str
+    asset_id: str
+    asset_name: str
+    root: Path

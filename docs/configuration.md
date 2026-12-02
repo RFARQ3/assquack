@@ -187,6 +187,45 @@ Environment overrides are
 `ASSQUACK_INGESTION__FRAGMENT_DIRECTORY` and
 `ASSQUACK_INGESTION__FRAGMENT_TARGET_MB`.
 
+### Fragment Retention
+
+Fragment retention applies to the published table, identified by database, schema
+and table name. Runs from different assets or arguments share its allowance.
+
+| Ingestion field | Environment variable | Default |
+| --- | --- | --- |
+| `fragment_successful_runs_retained` | `ASSQUACK_INGESTION__FRAGMENT_SUCCESSFUL_RUNS_RETAINED` | `1` |
+| `fragment_failed_runs_retained` | `ASSQUACK_INGESTION__FRAGMENT_FAILED_RUNS_RETAINED` | `3` |
+
+Set whole numbers of zero or more. Zero deletes that category's fragments when
+its run finishes. Invalid values fail configuration validation. Counts refer to
+runs, including all their fragment files, rather than individual files or bytes.
+
+```python
+config = AssquackConfig(ingestion=IngestionConfig(
+    fragment_successful_runs_retained=2,
+    fragment_failed_runs_retained=5,
+))
+```
+
+Cleanup uses the configuration of the invocation performing it. Assets writing
+to the same table should use the same retention settings. There is no background
+cleanup or disk-size cap: large runs, many tables and failed cleanup can still use
+substantial disk space. Tables not invoked again receive no further cleanup.
+Caching, published tables and exports are unaffected. See the
+[lifecycle rules](materialization-lifecycle.md#fragment-retention-and-interrupted-runs).
+
+Each new run saves its selected configuration as nested JSON in
+`assquack_meta.runs.config`. Home, database, fragment and temporary storage paths
+are saved as absolute paths after applying defaults. Cleanup reads that run's
+saved fragment directory, without reloading current settings. Other values, such
+as a relative export URI, remain as configured; this is not a snapshot of DuckDB's
+live settings or resolved export credentials. Private export runtime state is not
+serialized. Cache hits reuse an existing publication and do not create a new
+configuration snapshot.
+
+
+
 ## Replacement Schema
 
 `schema.replace` defaults to `"current_run"`, the only supported value. It selects

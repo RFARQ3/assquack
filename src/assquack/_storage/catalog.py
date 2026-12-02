@@ -36,6 +36,9 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
             row_count BIGINT,
             error VARCHAR,
             fragments_owned BOOLEAN DEFAULT true,
+            config JSON,
+            schema_name VARCHAR,
+            table_name VARCHAR,
             export_status VARCHAR NOT NULL DEFAULT 'unstarted',
             outcome VARCHAR NOT NULL DEFAULT 'running',
             failed_stage VARCHAR,
@@ -72,6 +75,9 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
         ).fetchall()
     }
     required = {
+        "config",
+        "schema_name",
+        "table_name",
         "export_status",
         "outcome",
         "failed_stage",

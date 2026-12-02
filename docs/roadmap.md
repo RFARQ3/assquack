@@ -55,8 +55,8 @@ The implementation sequence and acceptance checks are recorded there.
   continuation and detailed observations.
 - Transactionally replace the current asset table from staging. Failed runs keep
   the last published table; retries start fresh without reusing failed fragments.
-- Prune local fragments to the latest successful run and three failed runs per
-  asset.
+- Prune local fragments to configurable successful and failed run counts per
+  destination table (defaults: one success and three failures).
 - Return a result object that can be queried by downstream code.
 
 ### Phase 3: Query And Cache

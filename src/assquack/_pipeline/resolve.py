@@ -100,7 +100,7 @@ def resolve(
             )
         )
         run.repository.recover_interrupted_runs(
-            asset.asset_id,
+            asset.table,
             tuple(
                 active_id
                 for catalog, active_id in ACTIVE_RUNS
@@ -120,7 +120,9 @@ def resolve(
         else:
             run.log("Cache disabled: materialization required")
         if run.cached is None:
-            run.repository.start_run(run.id, asset.asset_id, run.runtime)
+            run.repository.start_run(
+                run.id, asset.asset_id, run.runtime, asset.table, run.config
+            )
             run.persisted = True
             ACTIVE_RUNS.add((run.catalog, run.id))
             run.candidate_table = TableReference(

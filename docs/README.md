@@ -75,6 +75,8 @@ the topic links that match the work in front of you.
 
 ## Implementation Tracking
 
+- [Destination table fragment retention](epics/03-fragment-retention/01-table-scoped-retention.md): proposed retention across identities, configurable success/failure counts and cleanup safeguards.
+
 - [MVP simplification decisions](reviews/2026-11-09-mvp-scope-options.md):
   completed reductions, retained features and the stage-tracking discussion for Maitland.
 

@@ -66,7 +66,11 @@ including BEGIN through COMMIT or ROLLBACK. Source functions and generators run
 outside it, so awaited child assets and concurrent async captures can progress.
 Active runs are tracked by destination and run ID, preventing recovery from marking
 another live capture abandoned. Capture completion order determines publication
-order when two runs target the same table.
+order when two runs target the same table. The last successful publication replaces
+the entire table, even when the runs belong to different assets. The lock prevents
+overlapping database writes; it does not reserve a table for one asset. See
+[multiple assets writing to the same table](developer-api.md#multiple-assets-writing-to-the-same-table)
+for the effect on published data and retained fragments.
 
 ```mermaid
 flowchart LR
@@ -226,9 +230,28 @@ after the candidate is ready to commit.
 
 Inferred types are preserved, including `JSON` for heterogeneous columns.
 Future explicit `VARIANT` payload retention is separate from this inference policy.
-The target fragment retention policy keeps the latest successful run and the latest three
-failed runs per asset. Candidate tables are dropped after successful
-publication.
+Fragment retention defaults to the latest successful run and latest three failed
+runs per destination table, shared across all asset identities writing to it.
+Both counts are [configurable](configuration.md#fragment-retention). Each run
+records `schema_name`, `table_name` and a nested `config` JSON snapshot in
+`assquack_meta.runs`. Cleanup reads the original fragment directory from
+`config.ingestion.fragment_directory`. Changing an asset's configuration does not
+redirect cleanup of its earlier runs. Candidate tables are dropped after publication.
+
+The snapshot stores the selected configuration when the run starts. Home, database,
+fragment and temporary storage paths are saved as absolute paths, including their
+resolved defaults. Other fields retain their configured values. Ordinary model
+serialization excludes private export runtime state. New configuration fields can
+be saved inside this JSON without adding database columns.
+
+Schema and table remain separate fields because they identify the destination
+resolved from the asset declaration, not a configuration setting. Keeping them on
+each run preserves its destination if the same asset later writes to another table.
+
+Earlier runs recorded with this schema are included in cleanup. Older pre-release
+databases lacking these fields fail the existing metadata compatibility check:
+use a fresh database path. No migration or deletion of the old database occurs.
+See [cleanup rules](materialization-lifecycle.md#fragment-retention-and-interrupted-runs).
 
 ## Reserved Metadata Columns
 

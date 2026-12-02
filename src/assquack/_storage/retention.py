@@ -5,8 +5,10 @@ import re
 import stat
 from pathlib import Path
 
+from assquack._config import IngestionConfig
 from assquack._storage.fragment_writer import fragment_run_directory
 from assquack._storage.metadata import MetadataRepository
+from assquack._storage.tables import TableReference
 
 _LOGGER = logging.getLogger(__name__)
 _RUN_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
@@ -17,24 +19,28 @@ _FRAGMENT_FILE = re.compile(
 
 
 def prune_fragments(
-    metadata: MetadataRepository, root: Path, asset_id: str, asset_name: str
+    metadata: MetadataRepository, table: TableReference, config: IngestionConfig
 ) -> None:
     """Prune under the shared connection lock without changing a run's outcome."""
 
     try:
-        obsolete = metadata.find_obsolete_fragment_runs(asset_id)
+        obsolete = metadata.find_obsolete_fragment_runs(
+            table,
+            config.fragment_successful_runs_retained,
+            config.fragment_failed_runs_retained,
+        )
     except Exception:
         _LOGGER.warning(
-            "Could not select obsolete fragments for %s", asset_id, exc_info=True
+            "Could not select obsolete fragments for %s", table.sql, exc_info=True
         )
         return
 
-    for run_id in obsolete:
+    for run in obsolete:
         try:
-            _remove_run_directory(root, asset_name, asset_id, run_id)
+            _remove_run_directory(run.root, run.asset_name, run.asset_id, run.run_id)
         except Exception:
             _LOGGER.warning(
-                "Could not prune fragments for run %s", run_id, exc_info=True
+                "Could not prune fragments for run %s", run.run_id, exc_info=True
             )
 
 

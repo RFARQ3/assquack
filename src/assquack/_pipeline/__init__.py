@@ -114,9 +114,8 @@ def cleanup(run: AssquackRun) -> None:
                     )
             prune_fragments(
                 run.repository,
-                run.config.resolved_fragment_directory,
-                run.resolved.asset_id,
-                run.resolved.asset_name,
+                run.resolved.table,
+                run.config.ingestion,
             )
     except Exception:
         _LOGGER.warning("Could not clean up run %s", run.run_id, exc_info=True)
