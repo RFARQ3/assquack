@@ -1,7 +1,7 @@
 # Programmatic patterns in Assquack
 
 This guide explains the patterns visible in the current implementation, reviewed
-on 6 November 2026. Read it alongside the
+on 2 December 2026. Read it alongside the
 [materialization walkthrough](materialization-walkthrough.md): that document
 follows one execution; this one explains why the code is arranged that way.
 
@@ -21,14 +21,16 @@ Start with these objects and functions. Each owns a different responsibility:
 
 | Component | Responsibility | Useful pattern name |
 | --- | --- | --- |
-| `asset()` and `AssquackAsset` | Describe a reusable producer and its options. | Decorator factory, callable object, fluent copies |
+| `asset()` and `AssquackDefinition` | Describe a reusable producer and its options. | Decorator factory, callable object, fluent copies |
 | `AssetTemplateFormatter` | Resolve declarations using currently available arguments. | Partial evaluation, deferred resolution |
 | `AssquackRequest` | Describe one invocation after binding its arguments. | Command message, data transfer object |
-| `run_pipeline()` | Coordinate capture, inference, publication, and exports. | Command handler, transaction script, pipeline |
+| `AssquackCallable` and `run_pipeline()` | Coordinate capture, inference, publication, and exports. | Command handler, transaction script, pipeline |
 | Publication and schema strategies | Own individual policy decisions within that pipeline. | Strategy |
-| `MetadataRepository` | Read and write asset, run, and export records. | Repository |
+| `AssquackStore` | Own database access, metadata, staging and publication. | Repository and transaction boundary |
 | `ExportDestination` | Resolve and write outputs through a common contract. | Strategy, polymorphism |
-| `AssquackResult` | Provide access to a published table. | Facade, result handle |
+| `AssquackArtifact` and `AssquackCollector` | Represent incoming data and capture it incrementally. | Streaming collection |
+| `AssquackManifest` | Read the current publication and associated exports. | Typed read model |
+| `AssquackAsset` | Provide access to the maintained table. | Dataset handle |
 
 The request is the hand-off between the Python-facing API and execution. The
 pipeline coordinates the work; the repository owns metadata SQL; strategies own
@@ -40,13 +42,13 @@ database transaction has succeeded.
 **Meaning:** package a specific operation into an object, then give it to a
 component that knows how to perform it.
 
-**Instance:** [`AssquackAsset._request()`](../src/assquack/_asset.py) constructs a
+**Instance:** [`AssquackDefinition.request()`](../src/assquack/_definition.py) constructs a
 [`AssquackRequest`](../src/assquack/_request.py) containing
-the producer, bound argument references, original templates, mode and cache policy.
-The effective configuration is selected when execution starts. Resolve derives
-identity and destinations before the producer can mutate its inputs.
+the producer, bound argument references, resolved destination, mode and cache policy.
+The selected configuration, identity and destinations are resolved when execution
+starts, before the producer can mutate its inputs. See [asset concepts](asset-concepts.md).
 
-The asset then passes that request to the standalone
+The definition delegates to `AssquackCallable`, which passes that request to the
 [`run_pipeline()` function](../src/assquack/_pipeline/__init__.py), which
 executes the work. `AssquackRun` holds changing stage progress separately from the
 request's inputs.
@@ -70,7 +72,7 @@ delegating individual steps to focused components.
 **Instances:** [`run_pipeline()`](../src/assquack/_pipeline/__init__.py)
 coordinates destination resolution, cache lookup, capture, schema inference,
 staging, publication, cleanup, and exports.
-[`export_result()` and `write_exports()`](../src/assquack/_exports/operations.py)
+[`export_asset()` and `write_exports()`](../src/assquack/_exports/operations.py)
 provide a smaller coordinator shared by manual and automatic exports.
 
 This is a pipeline in the everyday architectural sense. Its stages are explicit
@@ -159,7 +161,7 @@ does not read credential environment variables.
 all of them internally. Python `Protocol` contracts allow compatible objects
 without requiring inheritance from a shared concrete base class.
 
-**Instances:** `MetadataRepository` receives its connection and catalog;
+**Instances:** `AssquackStore` receives configuration and uses the existing shared connection;
 `CurrentRunSchemaStrategy` receives its connection, fragment callback, and reader;
 authentication factories receive captured `SecretStr` environment inputs.
 Commit, schema, preparation and authentication contracts use protocols.
@@ -178,14 +180,13 @@ DuckDB engine is also not an injected backend.
 **Meaning:** expose storage operations in the language of the domain rather than
 making callers construct persistence queries themselves.
 
-**Instance:** [`MetadataRepository`](../src/assquack/_storage/metadata.py) offers
-methods such as `save_asset()`, `start_run()`, `find_current_publication()`,
+**Instance:** [`AssquackStore`](../src/assquack/_store.py) offers
+methods such as `save_request()`, `start_run()`, `manifest()`,
 `mark_run_successful()`, and `record_export()`.
 
 The pipeline can say “mark this run successful” without knowing which metadata
-tables and timestamp columns need updating. The repository is specifically for
-metadata; it does not abstract every DuckDB query, staging operation, or asset
-table. It uses explicit SQL and small record dataclasses, not an ORM.
+tables and timestamp columns need updating. The store incorporates metadata SQL and existing staging/publication helpers;
+it does not wrap arbitrary DuckDB query results. It uses explicit SQL and small record dataclasses, not an ORM.
 
 ## 9. Transaction boundary and staged publication
 
@@ -235,7 +236,7 @@ closed by `write_fragments()` so their cleanup runs in the consuming task.
 with additional behavior.
 
 **Instance:** [`asset()`](../src/assquack/_decorator.py) returns a `decorate()` closure,
-which constructs `AssquackAsset` around the producer function. The resulting
+which constructs `AssquackDefinition` around the producer function. The resulting
 object is callable through `__call__()`, which captures the request immediately
 and returns the pipeline coroutine to await. It also offers
 binding, caching, query, and existence operations.
@@ -243,14 +244,14 @@ binding, caching, query, and existence operations.
 This is a Python decorator factory and a callable wrapper. It is not a textbook
 GoF Decorator that preserves an identical component interface: the wrapped
 producer might return rows, whereas calling the asset returns an
-`AssquackResult` after materialization.
+`AssquackAsset` after materialization.
 
 ## 12. Fluent copies and partial binding
 
 **Meaning:** derive a specialized definition from an existing one, keeping the
 original available for reuse. Fluent methods return objects that can be chained.
 
-**Instances:** [`with_arguments()`, `with_options()`, and `cache_first()`](../src/assquack/_asset.py)
+**Instances:** [`with_arguments()`, `with_options()`, and `cache_first()`](../src/assquack/_definition.py)
 use `dataclasses.replace()` to construct new asset definitions.
 
 ```python
@@ -262,7 +263,7 @@ Binding resembles `functools.partial`: it records arguments for a future call.
 These methods also resemble a fluent builder, but there is no separate builder
 object or final `build()` step. Each returned object is already an asset.
 Resolve builds a separate resolved asset description and qualifies its table
-reference; it does not alter the request's original templates.
+reference; it does not alter the definition's original templates.
 
 Asset definitions remain shallow fluent copies with independently copied export
 options and retained original templates. Request arguments and configuration use
@@ -274,7 +275,7 @@ but a producer mutating an argument changes the caller's object too.
 **Meaning:** resolve what is known now, preserve expressions that need more
 information, then require a concrete answer at execution time.
 
-**Instances:** [`AssquackAsset.__post_init__()`](../src/assquack/_asset.py) formats
+**Instances:** [`AssquackDefinition.__post_init__()`](../src/assquack/_definition.py) formats
 table, name, and export templates using bound arguments and function defaults
 with `allow_partial=True`. Module-level decoration and `.with_arguments()` both
 run this step. [`AssetTemplateFormatter`](../src/assquack/_templates.py) preserves
@@ -324,8 +325,8 @@ accepted input shapes.
 **Meaning:** expose a small interface that delegates to the components needed to
 perform a task.
 
-**Instances:** [`AssquackAsset`](../src/assquack/_asset.py) is the facade for asset
-execution. [`AssquackResult`](../src/assquack/_result.py) provides `query()`,
+**Instances:** [`AssquackDefinition`](../src/assquack/_definition.py) is the facade for asset
+execution. [`AssquackAsset`](../src/assquack/_asset.py) provides `query()`,
 `to_df()`, `exists()`, and `export()` over a published table. The package's
 [`__init__.py`](../src/assquack/__init__.py) collects the supported public imports.
 
@@ -336,8 +337,8 @@ replacement of that table can change what a query reads.
 [`execute_query()`](../src/assquack/_query.py) returns a native lazy
 `DuckDBPyRelation`. DuckDB owns query planning and chaining; Assquack supplies
 the quoted source table. Fetching results or capturing the relation with `COPY`
-executes it. `asset.query()` first runs the asset/cache path, while
-`result.query()` queries the existing table without re-extraction.
+executes it. The returned `AssquackAsset.query()` reads the maintained table
+without re-extraction; definitions have no query convenience method.
 
 ## 16. Value objects and typed records
 
@@ -348,7 +349,7 @@ related strings, tuples, or dictionaries everywhere.
 catalog, schema, and table names and supplies quoted SQL. `FragmentFile` lives
 with the fragment writer; `ProjectionSpec` lives with schema inference.
 [`records.py`](../src/assquack/_storage/records.py) defines `AssetRecord` and
-`PublicationRecord`; [`ExportTarget`](../src/assquack/_exports/models.py) describes
+`AssquackManifest` in [`_manifest.py`](../src/assquack/_manifest.py); [`ExportTarget`](../src/assquack/_exports/models.py) describes
 one resolved output. `AssquackRequest` holds the bound call, while `AssquackRun`
 holds changing execution state. These are
 typed records/DTOs; their existence does not imply a full domain-driven design.
@@ -363,7 +364,7 @@ with one destination object or `None` when automatic exports are disabled.
 effects so a retry can avoid repeating known work.
 
 **Instances:** [`find_cached_run()`](../src/assquack/_storage/cache.py) checks successful
-publication metadata, matching asset identity, table existence and optional expiry.
+publication metadata, matching request identity, table existence and optional expiry.
 The current-publication table identifies which run occupies the physical table. The pipeline bypasses
 extraction on a cache hit. This resembles cache-aside control flow, but the
 reused data is the authoritative DuckDB table, not a separate cache service.
@@ -390,7 +391,7 @@ outcome. Publication success remains recorded independently of a later Export
 failure. The main pipeline has an explicit try/except block for each stage,
 with visible status assignments and state saves. Helpers perform the operations;
 the main function owns Publish's transaction and its success save.
-[`recover_interrupted_runs()`](../src/assquack/_storage/metadata.py) marks
+[`recover_interrupted_runs()`](../src/assquack/_store.py) marks
 abandoned runs failed while excluding known active runs. Fragment files progress
 from `.partial` to `.ndjson`, with `_COMPLETE` marking completed capture.
 [`prune_fragments()`](../src/assquack/_storage/retention.py) uses catalog
@@ -428,7 +429,7 @@ when production code owns process-wide state.
 
 ## Where to start reading the code
 
-Follow [`_api.py`](../src/assquack/_asset.py) into the
+Follow [`_api.py`](../src/assquack/_definition.py) into the
 [request model](../src/assquack/_request.py), then read
 [`pipeline.py`](../src/assquack/_pipeline/__init__.py). Once the sequence
 is clear, inspect the strategy and repository calls it delegates to. For exports,

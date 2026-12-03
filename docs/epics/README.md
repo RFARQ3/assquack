@@ -91,3 +91,7 @@ from the epic phase when implementors need context.
 ## Epic 03: Fragment Retention
 
 - [01 Destination Table Fragment Retention](03-fragment-retention/01-table-scoped-retention.md): proposed table-scoped cleanup and configurable retained run counts.
+
+## Epic 04: Asset Model
+
+- [01 Definitions, Execution, Artifacts and Published Assets](04-asset-model/01-object-boundaries.md): refactor scope for review, including object responsibilities, API changes and metadata mapping.

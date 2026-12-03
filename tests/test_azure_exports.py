@@ -75,7 +75,7 @@ def test_short_azure_uri_requires_sas_account(scheme) -> None:
     connection = MagicMock(spec=duckdb.DuckDBPyConnection)
     uri = f"{scheme}://lake/orders.parquet"
     with pytest.raises(ExportError, match="account supplied by SAS"):
-        FileSystemDestination(base_uri=uri).resolve(uri, asset_name="orders")
+        FileSystemDestination(base_uri=uri).resolve(uri, definition_name="orders")
     connection.execute.assert_not_called()
 
 

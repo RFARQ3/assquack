@@ -26,6 +26,7 @@ def materialized_result(tmp_path):
 @pytest.mark.parametrize("as_object", [False, True])
 def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object):
     result = materialized_result(tmp_path)
+    result_manifest = result.manifest
     destination = (
         FileSystemDestination(
             base_uri=str(tmp_path / "reports"), path="orders", format=format_name
@@ -55,7 +56,7 @@ def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object
     with inspect_database(result.config) as db:
         assert db.execute(
             "SELECT run_id, row_count, format, resolved_uri FROM assquack_meta.exports"
-        ).fetchall() == [(result.run_id, 1, format_name, str(output))]
+        ).fetchall() == [(result_manifest.run_id, 1, format_name, str(output))]
 
 
 @pytest.mark.parametrize(
@@ -153,6 +154,6 @@ def test_disabled_automatic_export_does_not_resolve_manual_defaults(tmp_path):
     result = asyncio.run(
         orders(assquack_config=AssquackConfig(home=tmp_path, exports=destination))
     )
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     with pytest.raises(ExportError):
         result.export(destination)

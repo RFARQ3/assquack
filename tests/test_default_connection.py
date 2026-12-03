@@ -7,7 +7,8 @@ from pydantic import ValidationError
 
 from assquack import AssquackConfig, DuckDBConfig, asset
 from assquack._storage.database import database_catalog
-from assquack._storage.metadata import MetadataRepository
+from assquack._store import AssquackStore
+from database_helpers import stored_asset
 
 
 def test_manual_attachment_is_lazy_named_and_idempotent(tmp_path, monkeypatch):
@@ -33,10 +34,9 @@ def test_manual_attachment_is_lazy_named_and_idempotent(tmp_path, monkeypatch):
     assert duckdb.query("SELECT * FROM rows").fetchone() == (42,)
     assert duckdb.sql("SELECT current_database()").fetchone() == ("people",)
     asyncio.run(employees())
-    assert employees.exists(assquack_config=equivalent)
-    assert asyncio.run(employees.query(assquack_config=equivalent)).project(
-        "id"
-    ).fetchall() == [(1,)]
+    assert stored_asset(employees, equivalent).exists()
+    queried_asset = asyncio.run(employees(assquack_config=equivalent))
+    assert asyncio.run((queried_asset).query()).project("id").fetchall() == [(1,)]
     assert asyncio.run(employees.cache_first()(assquack_config=equivalent)).cached
     assert database_catalog(config) == "people"
 
@@ -111,15 +111,17 @@ def test_nested_child_task_and_cross_database_native_join(tmp_path):
 
     @asset("reports.joined", config=work)
     async def joined():
-        employee_rows = await asyncio.create_task(employees.query())
-        department_rows = await departments.query()  # noqa: F841
+        queried_asset = await employees()
+        employee_rows = await asyncio.create_task((queried_asset).query())
+        queried_asset = await departments()
+        department_rows = await (queried_asset).query()  # noqa: F841
         assert isinstance(employee_rows, duckdb.DuckDBPyRelation)
         return duckdb.query(
             "SELECT id, label FROM employee_rows JOIN department_rows USING(dept)"
         )
 
     result = asyncio.run(asyncio.wait_for(joined(), 5))
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     assert asyncio.run(result.query("SELECT id, label")).fetchall() == [
         (1, "Engineering")
     ]
@@ -177,13 +179,13 @@ def test_publication_failure_rolls_back_only_its_destination(tmp_path, monkeypat
 
     asyncio.run(items(1, assquack_config=first))
     asyncio.run(items(2, assquack_config=second))
-    original = MetadataRepository.mark_run_successful
+    original = AssquackStore.mark_run_successful
 
     def fail(self, *args, **kwargs):
         original(self, *args, **kwargs)
         raise RuntimeError("publication failure")
 
-    monkeypatch.setattr(MetadataRepository, "mark_run_successful", fail)
+    monkeypatch.setattr(AssquackStore, "mark_run_successful", fail)
     with pytest.raises(RuntimeError, match="publication failure"):
         asyncio.run(items(9, assquack_config=first))
     assert duckdb.sql("SELECT id FROM one.main.items").fetchone() == (1,)
@@ -232,8 +234,9 @@ def test_existing_native_attachment_preserves_actual_catalog_spelling(tmp_path):
 
     asyncio.run(items())
     assert database_catalog(config) == "People"
-    assert items.exists()
-    assert asyncio.run(items.query("SELECT id")).fetchone() == (4,)
+    assert stored_asset(items).exists()
+    queried_asset = asyncio.run(items())
+    assert asyncio.run((queried_asset).query("SELECT id")).fetchone() == (4,)
     assert duckdb.query("SELECT id FROM items").fetchone() == (4,)
 
 

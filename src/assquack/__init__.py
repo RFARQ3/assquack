@@ -2,7 +2,10 @@
 
 import os as _os
 
+from assquack._artifact import AssquackArtifact
 from assquack._asset import AssquackAsset
+from assquack._callable import AssquackCallable
+from assquack._collector import AssquackCollector
 from assquack._config import (
     AssquackConfig,
     DuckDBConfig,
@@ -10,16 +13,27 @@ from assquack._config import (
     SchemaConfig,
 )
 from assquack._decorator import asset
+from assquack._definition import AssquackDefinition
 from assquack._errors import MissingAssetSchemaWarning
 from assquack._exports.destinations import ExportDestination, FileSystemDestination
+from assquack._manifest import AssquackManifest
 from assquack._options import AssetMode, ExportFormat, ExportSpec
-from assquack._result import AssquackResult
+from assquack._request import AssquackRequest
+from assquack._run import AssquackRun
+from assquack._store import AssquackStore
 
 __all__ = [
     "AssetMode",
+    "AssquackArtifact",
     "AssquackAsset",
+    "AssquackCallable",
+    "AssquackCollector",
     "AssquackConfig",
-    "AssquackResult",
+    "AssquackDefinition",
+    "AssquackManifest",
+    "AssquackRequest",
+    "AssquackRun",
+    "AssquackStore",
     "DuckDBConfig",
     "ExportDestination",
     "ExportFormat",

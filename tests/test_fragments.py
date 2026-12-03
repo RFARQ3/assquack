@@ -34,12 +34,13 @@ def test_materialization_uses_bounded_local_ndjson_fragments(
     )
 
     result = asyncio.run(orders(assquack_config=config))
+    result_manifest = result.manifest
 
     run_directory = (
         config.resolved_fragment_directory
         / "asset=main.fragmented_orders"
-        / f"asset_id={result.asset_id}"
-        / f"run_id={result.run_id}"
+        / f"asset_id={result_manifest.request_id}"
+        / f"run_id={result_manifest.run_id}"
     )
     fragments = sorted(run_directory.glob("*.ndjson"))
     assert [path.name for path in fragments] == [
@@ -208,7 +209,7 @@ def test_failed_extraction_after_rollover_preserves_publication(
 
     with inspect_database(config) as connection:
         failed = connection.execute(
-            "SELECT run_id, asset_id FROM assquack_meta.runs WHERE status = 'failed'"
+            "SELECT run_id, request_id FROM assquack_meta.runs WHERE status = 'failed'"
         ).fetchone()
         assert failed is not None
         if first is not None:
@@ -229,11 +230,12 @@ def test_failed_extraction_after_rollover_preserves_publication(
 
     fail = False
     recovered = asyncio.run(source(assquack_config=config))
-    assert recovered.run_id != failed[0]
+    recovered_manifest = recovered.manifest
+    assert recovered_manifest.run_id != failed[0]
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.safe_fragments"
-        ).fetchall() == [(1, recovered.run_id)]
+        ).fetchall() == [(1, recovered_manifest.run_id)]
 
 
 @pytest.mark.parametrize(
@@ -252,11 +254,12 @@ def test_per_call_megabyte_target_controls_actual_fragment_boundaries(
         ingestion=IngestionConfig(fragment_target_mb=target_mb),
     )
     result = asyncio.run(source(assquack_config=config))
+    result_manifest = result.manifest
     directory = fragment_run_directory(
         config.resolved_fragment_directory,
         "main.byte_boundaries",
-        result.asset_id,
-        result.run_id,
+        result_manifest.request_id,
+        result_manifest.run_id,
     )
     assert [path.stat().st_size for path in sorted(directory.glob("*.ndjson"))] == [
         31 * count for count in expected_counts

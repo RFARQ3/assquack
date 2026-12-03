@@ -1,51 +1,135 @@
 from __future__ import annotations
 
 import json
+import logging
+from contextlib import AbstractContextManager
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    from assquack._artifact import AssquackArtifact
     from assquack._run import AssquackRun
 
 import duckdb
 
 from assquack._config import AssquackConfig
-from assquack._storage.records import AssetRecord, FragmentRunRecord, PublicationRecord
+from assquack._manifest import AssquackExportRecord, AssquackManifest
+from assquack._storage.database import database_catalog, database_operation, transaction
+from assquack._storage.records import FragmentRunRecord, RequestRecord
 from assquack._storage.sql import quote_identifier
 from assquack._storage.tables import TableReference
 
+_LOGGER = logging.getLogger(__name__)
 
-class MetadataRepository:
+
+class AssquackStore:
     """Domain-oriented access to the small metadata catalog used by the MVP."""
 
-    def __init__(
-        self, connection: duckdb.DuckDBPyConnection, catalog: str | None = None
-    ) -> None:
-        self._connection = connection
-        self._schema = (
-            f"{quote_identifier(catalog)}." if catalog else ""
-        ) + "assquack_meta"
+    def __init__(self, config: AssquackConfig) -> None:
+        self.config = config
+        with database_operation(config) as connection:
+            self._connection = connection
+            self.catalog = database_catalog(config)
+        self._schema = f"{quote_identifier(self.catalog)}.assquack_meta"
 
-    def save_asset(self, asset: AssetRecord) -> None:
+    def connection(self) -> AbstractContextManager[duckdb.DuckDBPyConnection]:
+        """Lock access to the existing shared DuckDB connection."""
+        return database_operation(self.config)
+
+    def transaction(self) -> AbstractContextManager[duckdb.DuckDBPyConnection]:
+        """Use inside connection() to atomically publish table and metadata."""
+        return transaction(self._connection)
+
+    def stage(self, artifact: AssquackArtifact, run_id: str) -> None:
+        from assquack._pipeline.stage import create_shaped_staging
+        from assquack._storage.json_reader import JsonReadRecovery
+        from assquack._storage.schemas import replace_schema_strategy
+
+        assert artifact.staging_table is not None
+        reader = JsonReadRecovery()
+        with self.connection() as connection:
+            projections = replace_schema_strategy(
+                self.config.schema, connection, lambda: artifact.fragments, reader
+            ).resolve()
+            create_shaped_staging(
+                connection,
+                artifact.staging_table,
+                artifact.fragments,
+                projections,
+                run_id,
+                reader,
+            )
+
+    def publish(
+        self,
+        artifact: AssquackArtifact,
+        target: TableReference,
+        *,
+        mode: str,
+        run_id: str,
+        duration_ms: int,
+    ) -> int:
+        """Publish and measure the table inside the caller's store.transaction()."""
+        from assquack._pipeline.publish import publication_strategy
+
+        assert artifact.staging_table is not None
+        with self.connection() as connection:
+            publication_strategy(mode).publish(
+                connection,
+                target=target,
+                staging=artifact.staging_table,
+            )
+            # Measure the maintained table, not its incoming contribution.
+            count = connection.execute(f"SELECT count(*) FROM {target.sql}").fetchone()
+            assert count is not None
+            published_row_count = int(count[0])
+            self.mark_run_successful(
+                run_id,
+                duration_ms=duration_ms,
+                published_row_count=published_row_count,
+                incoming_row_count=artifact.incoming_row_count,
+            )
+            self.record_publication(target, run_id)
+            return published_row_count
+
+    def cleanup(self, artifact: AssquackArtifact, table: TableReference) -> None:
+        from assquack._pipeline.stage import drop_shaped_staging
+        from assquack._storage.retention import prune_fragments
+
+        with self.connection() as connection:
+            if artifact.staging_table is not None:
+                try:
+                    drop_shaped_staging(connection, artifact.staging_table)
+                    artifact.staging_table = None
+                except Exception:
+                    _LOGGER.warning(
+                        "Could not drop staging for run %s",
+                        artifact.run_id,
+                        exc_info=True,
+                    )
+            prune_fragments(self, table, self.config.ingestion)
+
+    def save_request(self, asset: RequestRecord) -> None:
         self._connection.execute(
             f"""
-            INSERT INTO {self._schema}.assets (
-                asset_id, asset_name, asset_signature, schema_name, table_name,
+            INSERT INTO {self._schema}.requests (
+                request_id, definition_name, definition_signature,
+                schema_name, table_name,
                 materialization_mode
             ) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (asset_id) DO UPDATE SET
-                asset_name = excluded.asset_name,
-                asset_signature = excluded.asset_signature,
+            ON CONFLICT (request_id) DO UPDATE SET
+                definition_name = excluded.definition_name,
+                definition_signature = excluded.definition_signature,
                 schema_name = excluded.schema_name,
                 table_name = excluded.table_name,
                 materialization_mode = excluded.materialization_mode
             """,
             [
-                asset.asset_id,
-                asset.asset_name,
-                asset.asset_signature,
+                asset.request_id,
+                asset.definition_name,
+                asset.definition_signature,
                 asset.schema_name,
                 asset.table_name,
                 asset.materialization_mode,
@@ -55,7 +139,7 @@ class MetadataRepository:
     def start_run(
         self,
         run_id: str,
-        asset_id: str,
+        request_id: str,
         runtime: datetime,
         table: TableReference,
         config: AssquackConfig,
@@ -75,13 +159,13 @@ class MetadataRepository:
         self._connection.execute(
             f"""
             INSERT INTO {self._schema}.runs (
-                run_id, asset_id, status, runtime, fragments_owned,
+                run_id, request_id, status, runtime, fragments_owned,
                 schema_name, table_name, config
             ) VALUES (?, ?, 'running', ?, false, ?, ?, ?)
             """,
             [
                 run_id,
-                asset_id,
+                request_id,
                 runtime,
                 table.schema_name,
                 table.table_name,
@@ -95,7 +179,8 @@ class MetadataRepository:
             f"""
             UPDATE {self._schema}.runs SET
                 export_status = ?, outcome = ?,
-                failed_stage = ?, error_type = ?, error_message = ?, duration_ms = ?
+                failed_stage = ?, error_type = ?, error_message = ?, duration_ms = ?,
+                incoming_row_count = ?
             WHERE run_id = ?
             """,
             [
@@ -105,6 +190,7 @@ class MetadataRepository:
                 run.error_type,
                 run.error_message,
                 run.duration_ms,
+                run.incoming_row_count,
                 run.id,
             ],
         )
@@ -117,29 +203,54 @@ class MetadataRepository:
             [run_id],
         )
 
-    def find_current_publication(
-        self, table: TableReference
-    ) -> PublicationRecord | None:
-        """Find the run whose rows currently occupy this physical table."""
-        row = self._connection.execute(
-            f"""
-            SELECT r.run_id, CAST(r.materialized_at AS VARCHAR),
-                   coalesce(r.row_count, 0), r.asset_id
-            FROM {self._schema}.current_publications p
-            JOIN {self._schema}.runs r ON r.run_id = p.run_id
-            WHERE lower(p.schema_name) = lower(?) AND lower(p.table_name) = lower(?)
-                  AND r.status = 'success'
-            """,
-            [table.schema_name, table.table_name],
-        ).fetchone()
-        if row is None:
-            return None
-        return PublicationRecord(row[0], datetime.fromisoformat(row[1]), row[2], row[3])
+    def manifest(self, table: TableReference) -> AssquackManifest | None:
+        """Load the current publication and only its recorded exports."""
+        with self.connection():
+            row = self._connection.execute(
+                f"""
+                SELECT r.run_id, r.request_id, q.definition_name,
+                       CAST(r.materialized_at AS VARCHAR), r.published_row_count
+                FROM {self._schema}.assets a
+                JOIN {self._schema}.runs r ON r.run_id = a.run_id
+                JOIN {self._schema}.requests q ON q.request_id = r.request_id
+                WHERE lower(a.schema_name) = lower(?) AND lower(a.table_name) = lower(?)
+                    AND r.status = 'success'
+                """,
+                [table.schema_name, table.table_name],
+            ).fetchone()
+            if row is None:
+                return None
+            exports = self._connection.execute(
+                f"SELECT export_id, uri, resolved_uri, format, row_count, "
+                f"CAST(created_at AS VARCHAR) FROM {self._schema}.exports "
+                "WHERE run_id = ? ORDER BY created_at, export_id",
+                [row[0]],
+            ).fetchall()
+        return AssquackManifest(
+            self.config.resolved_database_path,
+            TableReference(table.schema_name, table.table_name, self.catalog),
+            row[0],
+            row[1],
+            row[2],
+            datetime.fromisoformat(row[3]),
+            row[4],
+            tuple(
+                AssquackExportRecord(
+                    item[0],
+                    item[1],
+                    item[2],
+                    item[3],
+                    item[4],
+                    datetime.fromisoformat(item[5]),
+                )
+                for item in exports
+            ),
+        )
 
     def record_publication(self, table: TableReference, run_id: str) -> None:
         self._connection.execute(
             f"""
-            INSERT INTO {self._schema}.current_publications
+            INSERT INTO {self._schema}.assets
             VALUES (lower(?), lower(?), ?)
             ON CONFLICT (schema_name, table_name) DO UPDATE SET run_id = excluded.run_id
             """,
@@ -182,16 +293,16 @@ class MetadataRepository:
         # Active runs do not count towards retention, even after publication.
         rows = self._connection.execute(
             f"""
-            SELECT run_id, asset_id, asset_name,
+            SELECT run_id, request_id, definition_name,
                    config ->> '$.ingestion.fragment_directory' FROM (
-                SELECT r.run_id, r.asset_id, a.asset_name, r.config,
+                SELECT r.run_id, r.request_id, a.definition_name, r.config,
                        r.status, row_number() OVER (
                     PARTITION BY r.status
                     ORDER BY CASE WHEN r.status = 'success' THEN r.materialized_at
                                   ELSE r.runtime END DESC, r.runtime DESC, r.run_id DESC
                 ) AS position
                 FROM {self._schema}.runs r
-                JOIN {self._schema}.assets a ON a.asset_id = r.asset_id
+                JOIN {self._schema}.requests a ON a.request_id = r.request_id
                 WHERE lower(r.schema_name) = lower(?) AND lower(r.table_name) = lower(?)
                     AND r.status IN ('success', 'failed')
                     AND r.outcome != 'running' AND r.fragments_owned
@@ -221,7 +332,8 @@ class MetadataRepository:
         run_id: str,
         *,
         duration_ms: int,
-        row_count: int,
+        published_row_count: int,
+        incoming_row_count: int | None,
     ) -> None:
         self._connection.execute(
             f"""
@@ -229,24 +341,24 @@ class MetadataRepository:
             SET status = 'success',
                 materialized_at = current_timestamp,
                 duration_ms = ?,
-                row_count = ?,
+                published_row_count = ?, incoming_row_count = ?,
                 error = NULL
             WHERE run_id = ?
             """,
-            [duration_ms, row_count, run_id],
+            [duration_ms, published_row_count, incoming_row_count, run_id],
         )
 
         # The main pipeline owns the transaction containing the table
         # replacement and both metadata updates. Use the run's exact timestamp.
         self._connection.execute(
             f"""
-            UPDATE {self._schema}.assets AS a
+            UPDATE {self._schema}.requests AS a
             SET first_materialized_at = coalesce(
                     a.first_materialized_at, r.materialized_at
                 ),
                 last_materialized_at = r.materialized_at
             FROM {self._schema}.runs AS r
-            WHERE r.run_id = ? AND a.asset_id = r.asset_id
+            WHERE r.run_id = ? AND a.request_id = r.request_id
             """,
             [run_id],
         )
@@ -266,7 +378,7 @@ class MetadataRepository:
         self,
         *,
         run_id: str,
-        asset_id: str,
+        request_id: str,
         alias: str | None,
         uri: str,
         resolved_uri: str,
@@ -279,7 +391,7 @@ class MetadataRepository:
         self._connection.execute(
             f"""
             INSERT INTO {self._schema}.exports (
-                export_id, run_id, asset_id, alias, uri, resolved_uri,
+                export_id, run_id, request_id, alias, uri, resolved_uri,
                 destination_fingerprint,
                 format, role, row_count, options_json, created_at
             ) VALUES (
@@ -289,7 +401,7 @@ class MetadataRepository:
             [
                 str(uuid4()),
                 run_id,
-                asset_id,
+                request_id,
                 alias,
                 uri,
                 resolved_uri,

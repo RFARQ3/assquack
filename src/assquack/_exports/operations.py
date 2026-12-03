@@ -12,17 +12,17 @@ from assquack._exports.destinations import ExportDestination, FileSystemDestinat
 from assquack._exports.models import ExportTarget
 from assquack._exports.resolution import resolve_exports
 from assquack._storage.database import database_catalog, database_operation
-from assquack._storage.metadata import MetadataRepository
 from assquack._storage.tables import TableReference
+from assquack._store import AssquackStore
 
 if TYPE_CHECKING:
-    from assquack._result import AssquackResult
+    from assquack._asset import AssquackAsset
 
 _LOGGER = logging.getLogger(__name__)
 
 
-def export_result(
-    result: AssquackResult, destination: str | ExportDestination
+def export_asset(
+    result: AssquackAsset, destination: str | ExportDestination
 ) -> str | list[str]:
     """Resolve a manual target, then coordinate writing and manifest recording."""
     declaration = destination if isinstance(destination, str) else None
@@ -31,12 +31,12 @@ def export_result(
         if isinstance(destination, str)
         else destination
     )
-    with resolve_exports(declaration, result.asset_name, configured) as exports:
+    with resolve_exports(declaration, result.definition_name, configured) as exports:
         with database_operation(result.config) as connection:
             catalog = database_catalog(result.config)
-            metadata = MetadataRepository(connection, catalog)
+            metadata = result.store
             table = replace(result.table, catalog_name=catalog)
-            publication = metadata.find_current_publication(table)
+            publication = metadata.manifest(table)
             if publication is None:
                 raise ExportError(
                     "The table has no current Assquack publication to export."
@@ -46,9 +46,9 @@ def export_result(
                 metadata,
                 table,
                 exports,
-                asset_id=publication.asset_id,
+                request_id=publication.request_id,
                 run_id=publication.run_id,
-                row_count=publication.row_count,
+                row_count=publication.published_row_count,
             )
         uris = [target.resolved_uri for _, target in exports]
         return uris[0] if len(uris) == 1 else uris
@@ -56,11 +56,11 @@ def export_result(
 
 def write_exports(
     connection: duckdb.DuckDBPyConnection,
-    metadata: MetadataRepository,
+    metadata: AssquackStore,
     source: TableReference,
     exports: tuple[tuple[ExportDestination, ExportTarget], ...],
     *,
-    asset_id: str,
+    request_id: str,
     run_id: str,
     row_count: int,
     skip_completed: bool = False,
@@ -68,24 +68,25 @@ def write_exports(
     """Record each successful output so retries preserve partial progress."""
     for index, (destination, target) in enumerate(exports, start=1):
         # Target positions distinguish outputs without exposing URI credentials.
-        context = (index, len(exports), target.format, asset_id, source.sql, run_id)
+        context = (index, len(exports), target.format, request_id, source.sql, run_id)
         if skip_completed and metadata.has_export(
             run_id, target.resolved_uri, target.destination_fingerprint
         ):
             _LOGGER.info(
-                "Export %d/%d skipped (recorded): %s asset=%s table=%s publication=%s",
+                "Export %d/%d skipped (recorded): %s request=%s "
+                "table=%s publication=%s",
                 *context,
             )
             continue
         started = perf_counter()
         _LOGGER.info(
-            "Export %d/%d started [format=%s asset=%s table=%s publication=%s]",
+            "Export %d/%d started [format=%s request=%s table=%s publication=%s]",
             *context,
         )
         destination.export(connection, source, target)
         metadata.record_export(
             run_id=run_id,
-            asset_id=asset_id,
+            request_id=request_id,
             alias=target.alias,
             uri=target.logical_uri,
             resolved_uri=target.resolved_uri,
@@ -96,7 +97,8 @@ def write_exports(
             options=target.options,
         )
         _LOGGER.info(
-            "Export %d/%d completed: %s asset=%s table=%s publication=%s rows=%d ms=%d",
+            "Export %d/%d completed: %s request=%s table=%s "
+            "publication=%s rows=%d ms=%d",
             *context,
             row_count,
             int((perf_counter() - started) * 1000),

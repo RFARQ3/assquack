@@ -37,13 +37,13 @@ def sas_destination():
 
 def test_fingerprint_is_deterministic_typed_and_not_per_output(tmp_path, environment):
     destination = sas_destination()
-    first = destination.resolve("orders.parquet|json", asset_name="orders")
-    second = destination.resolve("different.csv", asset_name="different")
+    first = destination.resolve("orders.parquet|json", definition_name="orders")
+    second = destination.resolve("different.csv", definition_name="different")
     assert {target.destination_fingerprint for target in (*first, *second)} == {
         first[0].destination_fingerprint
     }
     environment["AZURE_STORAGE_SAS_TOKEN"] = "sig=synthetic-second"
-    changed = destination.resolve("orders.parquet", asset_name="orders")
+    changed = destination.resolve("orders.parquet", definition_name="orders")
     assert changed[0].destination_fingerprint != first[0].destination_fingerprint
     assert "synthetic" not in repr(destination)
     assert "synthetic" not in destination.model_dump_json()
@@ -57,7 +57,7 @@ def test_resolve_captures_once_and_export_does_not_reselect(monkeypatch, environ
     destination = sas_destination()
     read = MagicMock(side_effect=environment.get)
     monkeypatch.setattr("assquack._exports.authentication.credentials.getenv", read)
-    targets = destination.resolve("orders.parquet|json", asset_name="orders")
+    targets = destination.resolve("orders.parquet|json", definition_name="orders")
     environment["AZURE_STORAGE_SAS_TOKEN"] = "sig=changed-after-resolution"
     monkeypatch.setattr(
         destination._authenticators, "select", MagicMock(side_effect=AssertionError)
@@ -93,7 +93,7 @@ def test_resolution_context_releases_on_failure_and_success(tmp_path):
     assert destination._resolved is None
 
 
-def test_fingerprint_cache_matching_preserves_asset_identity(
+def test_fingerprint_cache_matching_preserves_request_identity(
     tmp_path, monkeypatch, environment
 ):
     destination = sas_destination()
@@ -113,12 +113,14 @@ def test_fingerprint_cache_matching_preserves_asset_identity(
         return [{"id": 1}]
 
     first = asyncio.run(orders.cache_first()(assquack_config=config))
+    first_manifest = first.manifest
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
     environment["AZURE_STORAGE_SAS_TOKEN"] = "sig=synthetic-rotated"
     changed = asyncio.run(orders.cache_first()(assquack_config=config))
+    changed_manifest = changed.manifest
     assert cached.cached and changed.cached
-    assert first.run_id == changed.run_id
-    assert first.asset_id == changed.asset_id
+    assert first_manifest.run_id == changed_manifest.run_id
+    assert first_manifest.request_id == changed_manifest.request_id
     assert len(extractions) == 1
     assert all(item._resolved is None for item in captured)
     assert destination._resolved is None
@@ -134,7 +136,7 @@ def test_fingerprint_cache_matching_preserves_asset_identity(
 def test_resolved_local_path_is_writer_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     destination = FileSystemDestination(base_uri="relative")
-    target = destination.resolve("orders.parquet", asset_name="orders")[0]
+    target = destination.resolve("orders.parquet", definition_name="orders")[0]
     connection = MagicMock(spec=duckdb.DuckDBPyConnection)
     destination.export(connection, TableReference("main", "orders"), target)
     assert target.resolved_uri == str(tmp_path / "relative" / "orders.parquet")
@@ -156,9 +158,9 @@ def test_non_azure_authentication_inputs_affect_destination_fingerprint(tmp_path
     destination._authenticators.register(
         "local", "custom", lambda _: GenericAuth(password)
     )
-    first = destination.resolve("orders.parquet", asset_name="orders")[0]
+    first = destination.resolve("orders.parquet", definition_name="orders")[0]
     password = "synthetic-second"
-    second = destination.resolve("orders.parquet", asset_name="orders")[0]
+    second = destination.resolve("orders.parquet", definition_name="orders")[0]
     assert first.resolved_uri == second.resolved_uri
     assert first.destination_fingerprint != second.destination_fingerprint
 
@@ -168,9 +170,9 @@ def test_resolution_failure_releases_captured_state(monkeypatch):
     captured = []
     original = FileSystemDestination.resolve
 
-    def fail_after_capture(self, export, *, asset_name):
+    def fail_after_capture(self, export, *, definition_name):
         captured.append(self)
-        original(self, export, asset_name=asset_name)
+        original(self, export, definition_name=definition_name)
         raise ExportError("synthetic resolution failure")
 
     monkeypatch.setattr(FileSystemDestination, "resolve", fail_after_capture)
@@ -210,7 +212,7 @@ def test_interleaved_operations_retain_their_own_captured_credentials(environmen
 
 def test_export_failure_releases_state_and_temporary_secret():
     destination = sas_destination()
-    target = destination.resolve("orders.parquet|json", asset_name="orders")[0]
+    target = destination.resolve("orders.parquet|json", definition_name="orders")[0]
     connection = MagicMock(spec=duckdb.DuckDBPyConnection)
 
     def execute(sql, parameters=None):
@@ -226,8 +228,8 @@ def test_export_failure_releases_state_and_temporary_secret():
 
 def test_rejected_old_target_releases_new_resolution():
     destination = sas_destination()
-    old = destination.resolve("orders.parquet", asset_name="orders")[0]
-    destination.resolve("other.parquet", asset_name="orders")
+    old = destination.resolve("orders.parquet", definition_name="orders")[0]
+    destination.resolve("other.parquet", definition_name="orders")
     with pytest.raises(ExportError, match="current resolve"):
         destination.export(MagicMock(), TableReference("main", "orders"), old)
     assert destination._resolved is None
@@ -235,7 +237,7 @@ def test_rejected_old_target_releases_new_resolution():
 
 def test_held_failure_does_not_retain_captured_authentication():
     destination = sas_destination()
-    target = destination.resolve("orders.parquet", asset_name="orders")[0]
+    target = destination.resolve("orders.parquet", definition_name="orders")[0]
     assert destination._resolved is not None
     authentication = weakref.ref(destination._resolved.authentication)
 
@@ -268,7 +270,7 @@ def test_held_resolution_failure_releases_authentication(monkeypatch):
         destination._preparations, "select", lambda _: FailingPreparation()
     )
     with pytest.raises(ExportError, match="path validation") as caught:
-        destination.resolve("orders.parquet", asset_name="orders")
+        destination.resolve("orders.parquet", definition_name="orders")
     gc.collect()
     assert caught.value is not None
     assert references[0]() is None
@@ -279,7 +281,7 @@ def test_held_credential_validation_failure_clears_values(environment):
     destination = sas_destination()
     environment["AZURE_STORAGE_SAS_TOKEN"] = "invalid-synthetic-token"
     with pytest.raises(Exception) as caught:
-        destination.resolve("orders.parquet", asset_name="orders")
+        destination.resolve("orders.parquet", definition_name="orders")
     traceback = caught.value.__traceback__
     while traceback is not None:
         if traceback.tb_frame.f_code.co_name in {"load_credentials", "__post_init__"}:

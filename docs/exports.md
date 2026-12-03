@@ -477,4 +477,4 @@ defines whether an asset exists or whether its cache is valid.
 
 Manual exports read the current table. If another run has replaced it since the
 result was returned, the export manifest uses that current publication's run,
-asset identity and count. The retained result's own historical fields do not change.
+request identity and count. The retained result's own historical fields do not change.

@@ -30,7 +30,7 @@ class ExportDestination(BaseModel, ABC):
 
     @abstractmethod
     def resolve(
-        self, export: str | Mapping[str, str] | None, *, asset_name: str
+        self, export: str | Mapping[str, str] | None, *, definition_name: str
     ) -> tuple[ExportTarget, ...]:
         """Resolve an automatic declaration, or destination defaults when None."""
         ...

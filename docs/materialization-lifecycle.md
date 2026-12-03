@@ -20,14 +20,15 @@ flowchart LR
   Stage --> Publish
   Publish --> Export
   Resolve -->|Cached publication| Export
-  Export --> Result[AssquackResult]
+  Export --> Result[AssquackAsset]
 ```
 
 An awaited asset call creates an `AssquackRequest` when execution starts. It binds
 supplied and previously bound arguments, applies defaults, and selects the effective
 configuration: call override, attached asset config or defaults. Arguments and
-configuration retain their Python references. Changes before execution apply;
-producer argument mutations remain visible to the caller. Resolve fixes identity
+configuration retain their Python references. Request resolution completes before
+registration. See [object boundaries](asset-concepts.md). Changes before execution apply;
+producer argument mutations remain visible to the caller. The request fixes identity
 and paths before producer execution. Keep configuration unchanged during an active
 call; see [argument behaviour](developer-api.md#call-arguments-and-execution).
 
@@ -38,13 +39,14 @@ in its `ExitStack` until cleanup finishes.
 
 | Stage | Work | Metadata saved |
 | --- | --- | --- |
-| Resolve | Format original templates, derive identity, use selected configuration, register the asset, recover interrupted runs, check the current publication and resolve exports. | Create a running row for a new attempt. |
-| Materialize | Call the producer and pass its output to the fragment writer. | Record fragment-directory ownership. |
+| Resolve | Format original templates, derive identity, use selected configuration, register the request, recover interrupted runs, check the current publication and resolve exports. | Create a running row for a new attempt. |
+| Materialize | Call the producer; the collector streams its output into one incoming artifact. | Record fragment-directory ownership. |
 | Stage | Ask DuckDB to describe completed fragments, then load the candidate table. | No separate progress status. |
-| Publish | Replace the asset table and update publication metadata atomically. | Publication `status=success`, timestamp, row count and current-publication pointer. |
+| Publish | Replace the asset table and update publication metadata atomically. | Publication `status=success`, timestamp, incoming count, measured final-table count and asset pointer. |
 | Export | Write requested files and record each completed export. | Export status: running, success, failed or skipped. |
 
-The coordinator is `_pipeline/__init__.py`. Its five numbered sections call the
+The callable delegates to the existing coordinator in `_pipeline/__init__.py`.
+The store supplies storage operations, locks and the publication transaction. Its five numbered sections call the
 underlying work and catch that stage's failure. Exceptions retain their original
 traceback and are recorded with `failed_stage` and error details. Overall `outcome`
 records invocation completion separately from publication success. Publish's
@@ -78,10 +80,10 @@ staging or publication work runs on that path. Export skips mean that Assquack
 found a completed export manifest; they do not verify the external file contents.
 
 Set the `assquack` logger to DEBUG for the reason behind a cache miss (no
-publication, different asset identity, missing table or expired publication) and
+publication, different request identity, missing table or expired publication) and
 each completed fragment's index and row count. Any application handler must
 also allow DEBUG. These details use existing execution state without extra
-source queries. Pipeline records include the asset identity, qualified table and
+source queries. Pipeline records include the request identity, qualified table and
 invocation ID once resolution has established them. Export records use the
 publication ID and output position rather than destination URIs.
 
@@ -98,13 +100,13 @@ failure does not undo that publication. Failures retain their original traceback
 and add stage, invocation, asset and table context. New progress messages exclude
 row contents, bound arguments, SQL statements and credential-bearing paths.
 Existing exception tracebacks remain unchanged and can contain details from
-producer or third-party errors. Resolution failures before identity is available
-use `unresolved` identifiers. Hard process termination cannot guarantee a final
+producer or third-party errors. Request-resolution failures propagate before registration and before a database
+run row exists. Hard process termination cannot guarantee a final
 failure or completion message.
 
 ## Storage Boundaries
 
-Asset registration leaves `first_materialized_at` and `last_materialized_at`
+Request registration leaves `first_materialized_at` and `last_materialized_at`
 null until publication succeeds. The first date is set once; the last advances
 on subsequent successful publications. Transaction rollback preserves the prior
 table and both dates. Capture failures and cache hits leave them unchanged;
@@ -116,7 +118,7 @@ that same mode. Publish selects the framework-owned publication strategy. Only `
 supported; unknown modes fail before cache lookup or source capture.
 
 New run IDs follow the MAD.Prefect hash-based identifier pattern:
-`hashlib.md5(f"{asset_id}:{runtime.isoformat()}".encode()).hexdigest()`.
+`hashlib.md5(f"{request_id}:{runtime.isoformat()}".encode()).hexdigest()`.
 The input is UTF-8 text containing the complete asset ID, a colon, and the
 captured UTC datetime in Python ISO format (including `+00:00` and any
 microseconds). The same datetime is stored in `assquack_meta.runs.runtime`.
@@ -139,7 +141,7 @@ The three paths are independent:
 - an export alias identifies an optional compatibility output.
 
 By default, fragments live under
-`fragments/asset=<asset-name>/asset_id=<asset-id>/run_id=<run-id>/` beside the configured database.
+`fragments/asset=<definition-name>/asset_id=<request-id>/run_id=<run-id>/` beside the configured database.
 Changing an export from local storage to ADLS does not move the fragments or
 the database.
 
@@ -171,8 +173,8 @@ failed-run retention; it is never inference input. Retained native results stay
 usable after capture. See [general queries](developer-api.md#general-database-queries).
 
 Sync and async iterables dispatch each yielded item through its matching route,
-including mixed batches. An `AssquackResult` reads its materialized table without
-cache lookup or reexecution. An `AssquackAsset` executes normally (including its
+including mixed batches. An `AssquackAsset` reads its materialized table without
+cache lookup or reexecution. An `AssquackDefinition` executes normally (including its
 cache preference), then follows the result route using the caller's configuration.
 Asset authors decode HTTP responses themselves; direct response handling is not
 supported. This 29 October approval supersedes earlier HTTP support and pending
@@ -309,3 +311,21 @@ export existence alone.
 - [Storage Model](storage-model.md): local and durable storage responsibilities.
 - [Configuration](configuration.md): fragment and DuckDB settings.
 - [Exports](exports.md): compatibility publication after materialization.
+
+
+## Incoming Artifacts and Published Counts
+
+`AssquackCollector` uses the existing writer and its incoming-row count. The run's
+`AssquackArtifact` spans all completed fragments, even when file splitting differs
+from producer page boundaries. Its typed staging table is temporary. Cleanup drops
+staging after replace; raw fragments follow their own retention policy.
+
+The store measures `SELECT count(*)` from the final table after replacement and
+inside the same transaction as publication metadata. That value becomes
+`runs.published_row_count` and the manifest's `published_row_count`.
+`runs.incoming_row_count` records capture instead. Unknown measurements remain
+NULL after an early failure; empty completed captures record zero.
+
+See [asset concepts](asset-concepts.md) for artifact access and lifetime. Retaining
+staged contributions for future append/merge is a separate extension, not part of
+this implementation.

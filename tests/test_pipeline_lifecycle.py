@@ -9,7 +9,7 @@ import pytest
 import assquack._pipeline as pipeline
 from assquack import AssquackConfig, asset
 from assquack._run import ACTIVE_RUNS
-from assquack._storage.metadata import MetadataRepository
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 
@@ -80,27 +80,28 @@ def test_publish_success_save_failure_rolls_back_the_table_and_publication(
         return [{"id": value}]
 
     first = asyncio.run(source(assquack_config=config))
+    first_manifest = first.manifest
     failure = RuntimeError("publish success save failed")
-    original_save = MetadataRepository.mark_run_successful
+    original_save = AssquackStore.mark_run_successful
 
     def save(repository, run_id, **kwargs):
         original_save(repository, run_id, **kwargs)
         raise failure
 
     value = 2
-    monkeypatch.setattr(MetadataRepository, "mark_run_successful", save)
+    monkeypatch.setattr(AssquackStore, "mark_run_successful", save)
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(source(assquack_config=config))
     assert raised.value is failure
     with inspect_database(config) as connection:
         assert connection.execute("SELECT id FROM main.lifecycle").fetchall() == [(1,)]
         assert connection.execute(
-            "SELECT run_id FROM assquack_meta.current_publications"
-        ).fetchone() == (first.run_id,)
+            "SELECT run_id FROM assquack_meta.assets"
+        ).fetchone() == (first_manifest.run_id,)
         assert connection.execute(
             "SELECT status, failed_stage, materialized_at "
             "FROM assquack_meta.runs WHERE run_id != ?",
-            [first.run_id],
+            [first_manifest.run_id],
         ).fetchone() == ("failed", "publish", None)
     assert not ACTIVE_RUNS
 
@@ -158,11 +159,13 @@ def test_resolve_keeps_prepared_exports_on_the_run_until_pipeline_cleanup(
 
     monkeypatch.setattr(pipeline, "resolve", inspect_resolved_run)
     first = asyncio.run(source.cache_first()(assquack_config=config))
+    first_manifest = first.manifest
     cached = asyncio.run(source.cache_first()(assquack_config=config))
+    cached_manifest = cached.manifest
 
     assert calls == 1
     assert not first.cached and cached.cached
-    assert cached.run_id == first.run_id
+    assert cached_manifest.run_id == first_manifest.run_id
     assert (tmp_path / "exports/lifecycle.parquet").exists() == exports_enabled
     for run in runs:
         assert run.outcome == "success"

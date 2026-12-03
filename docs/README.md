@@ -5,6 +5,8 @@ the architecture into focused zones so each topic has one owner.
 
 ## Architecture
 
+- [Asset concepts](asset-concepts.md): definitions, requests, incoming artifacts and maintained datasets.
+
 - [Overview](overview.md): what Assquack is, what it is not, and the design
   philosophy.
 - [Developer API](developer-api.md): the public Python contract for assets,
@@ -74,6 +76,8 @@ the topic links that match the work in front of you.
   and limitations; no production normalization decision.
 
 ## Implementation Tracking
+
+- [Asset model refactor scope](epics/04-asset-model/01-object-boundaries.md): proposed definitions, requests, callables, stores, manifests, artifacts, collectors and published assets.
 
 - [Destination table fragment retention](epics/03-fragment-retention/01-table-scoped-retention.md): proposed retention across identities, configurable success/failure counts and cleanup safeguards.
 

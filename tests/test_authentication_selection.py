@@ -133,7 +133,7 @@ def test_failed_chain_authentication_never_attempts_sas(method, environment):
         base_uri="abfss://exampleaccount.dfs.core.windows.net/lake", auth=method
     )
     environment.update({**CHAIN, **SAS})
-    target = destination.resolve("orders.parquet", asset_name="orders")[0]
+    target = destination.resolve("orders.parquet", definition_name="orders")[0]
     connection = MagicMock()
 
     def execute(sql, parameters=None):

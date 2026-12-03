@@ -9,7 +9,7 @@ import pytest
 
 from assquack import AssquackConfig, asset
 from assquack._storage.catalog import bootstrap_database
-from assquack._storage.metadata import MetadataRepository
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 export_module = importlib.import_module("assquack._pipeline.export")
@@ -21,12 +21,12 @@ def test_fresh_schema_defines_nullable_publication_dates(tmp_path: Path) -> None
         bootstrap_database(db, "fresh")
         columns = {
             row[0]: (row[1], row[2])
-            for row in db.execute("DESCRIBE assquack_meta.assets").fetchall()
+            for row in db.execute("DESCRIBE assquack_meta.requests").fetchall()
         }
         assert columns == {
-            "asset_id": ("VARCHAR", "NO"),
-            "asset_name": ("VARCHAR", "NO"),
-            "asset_signature": ("VARCHAR", "YES"),
+            "request_id": ("VARCHAR", "NO"),
+            "definition_name": ("VARCHAR", "NO"),
+            "definition_signature": ("VARCHAR", "YES"),
             "schema_name": ("VARCHAR", "NO"),
             "table_name": ("VARCHAR", "NO"),
             "materialization_mode": ("VARCHAR", "NO"),
@@ -40,7 +40,7 @@ def timestamps(config: AssquackConfig):
         return db.execute(
             "SELECT CAST(first_materialized_at AS VARCHAR), "
             "CAST(last_materialized_at AS VARCHAR) "
-            "FROM assquack_meta.assets"
+            "FROM assquack_meta.requests"
         ).fetchone()
 
 
@@ -61,6 +61,7 @@ def test_publication_dates_ignore_failed_attempts_and_cache(tmp_path: Path) -> N
 
     failing = False
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     first_dates = timestamps(config)
     assert first_dates is not None
     assert first_dates[0] is not None and first_dates[0] == first_dates[1]
@@ -68,11 +69,12 @@ def test_publication_dates_ignore_failed_attempts_and_cache(tmp_path: Path) -> N
         assert db.execute(
             "SELECT CAST(materialized_at AS VARCHAR) FROM assquack_meta.runs "
             "WHERE run_id = ?",
-            [first.run_id],
+            [first_manifest.run_id],
         ).fetchone() == (first_dates[0],)
 
     value = 2
     second = asyncio.run(orders(assquack_config=config))
+    second_manifest = second.manifest
     second_dates = timestamps(config)
     assert second_dates is not None
     assert second_dates[0] == first_dates[0]
@@ -81,7 +83,7 @@ def test_publication_dates_ignore_failed_attempts_and_cache(tmp_path: Path) -> N
         assert db.execute(
             "SELECT CAST(materialized_at AS VARCHAR) FROM assquack_meta.runs "
             "WHERE run_id = ?",
-            [second.run_id],
+            [second_manifest.run_id],
         ).fetchone() == (second_dates[1],)
 
     failing = True
@@ -115,13 +117,13 @@ def test_publication_rollback_reverts_table_and_dates(
     else:
         before = (None, None)
     value = 2
-    mark_successful = MetadataRepository.mark_run_successful
+    mark_successful = AssquackStore.mark_run_successful
 
     def fail_after_metadata(self, *args, **kwargs):
         mark_successful(self, *args, **kwargs)
         raise RuntimeError("publication rolled back")
 
-    monkeypatch.setattr(MetadataRepository, "mark_run_successful", fail_after_metadata)
+    monkeypatch.setattr(AssquackStore, "mark_run_successful", fail_after_metadata)
     with pytest.raises(RuntimeError, match="publication rolled back"):
         asyncio.run(orders(assquack_config=config))
     assert timestamps(config) == before

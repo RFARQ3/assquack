@@ -11,12 +11,12 @@ import pytest
 from assquack import AssquackConfig, IngestionConfig, SchemaConfig, asset
 from assquack._storage.fragment_writer import FragmentFile
 from assquack._storage.json_reader import JsonReadRecovery
-from assquack._storage.metadata import MetadataRepository
 from assquack._storage.schemas import (
     ProjectionSpec,
     SchemaStrategy,
     replace_schema_strategy,
 )
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 stage_module = importlib.import_module("assquack._pipeline.stage")
@@ -108,7 +108,11 @@ def test_per_asset_config_selects_the_strategy_used_for_publication(
 
     # Substitute a policy at the internal extension point without adding an
     # unsupported public setting. Its output must reach the published table.
-    monkeypatch.setattr(stage_module, "replace_schema_strategy", select_strategy)
+    monkeypatch.setattr(
+        importlib.import_module("assquack._storage.schemas"),
+        "replace_schema_strategy",
+        select_strategy,
+    )
 
     @asset(table="main.native_asset")
     async def native_asset() -> list[dict[str, int]]:
@@ -163,7 +167,7 @@ def test_failed_publication_rolls_back_table_and_success_status(
         raise RuntimeError("synthetic metadata failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(MetadataRepository, "mark_run_successful", fail_success_write)
+        patch.setattr(AssquackStore, "mark_run_successful", fail_success_write)
         with pytest.raises(RuntimeError, match="synthetic metadata failure"):
             asyncio.run(source(assquack_config=config))
 
@@ -177,7 +181,7 @@ def test_failed_publication_rolls_back_table_and_success_status(
         if first is not None:
             assert connection.execute(
                 "SELECT id, original, _qa_run_id FROM main.safe_replacement"
-            ).fetchall() == [(1, "published", first.run_id)]
+            ).fetchall() == [(1, "published", first.manifest.run_id)]
         else:
             assert connection.execute(
                 """
@@ -187,10 +191,11 @@ def test_failed_publication_rolls_back_table_and_success_status(
             ).fetchone() == (0,)
 
     recovered = asyncio.run(source(assquack_config=config))
+    recovered_manifest = recovered.manifest
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT id, replacement, _qa_run_id FROM main.safe_replacement"
-        ).fetchall() == [(2, "unpublished", recovered.run_id)]
+        ).fetchall() == [(2, "unpublished", recovered_manifest.run_id)]
 
 
 def test_schema_failure_preserves_published_table_and_allows_retry(
@@ -219,7 +224,7 @@ def test_schema_failure_preserves_published_table_and_allows_retry(
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.inference_failure"
-        ).fetchall() == [(1, first.run_id)]
+        ).fetchall() == [(1, first.manifest.run_id)]
         assert connection.execute(
             "SELECT count(*) FROM assquack_meta.runs WHERE status = 'failed'"
         ).fetchone() == (1,)
@@ -244,7 +249,7 @@ def test_new_catalog_has_only_active_metadata_tables(tmp_path: Path) -> None:
             "WHERE table_schema = 'assquack_meta' ORDER BY table_name"
         ).fetchall() == [
             ("assets",),
-            ("current_publications",),
             ("exports",),
+            ("requests",),
             ("runs",),
         ]

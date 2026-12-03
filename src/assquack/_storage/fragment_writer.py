@@ -14,9 +14,9 @@ from uuid import uuid4
 
 import duckdb
 
+from assquack._asset import AssquackAsset
 from assquack._config import AssquackConfig
 from assquack._errors import MaterializationError
-from assquack._result import AssquackResult
 from assquack._storage.database import CONNECTION_LOCK, default_connection
 from assquack._storage.sql import identifier_key, quote_identifier, quote_literal
 
@@ -33,16 +33,19 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def fragment_run_directory(
-    root: Path, asset_name: str, asset_id: str, run_id: str
+    root: Path, definition_name: str, request_id: str, run_id: str
 ) -> Path:
     """Build a local, Hive-style path for one asset materialization run."""
 
-    safe_asset_name = _UNSAFE_PARTITION_VALUE.sub("_", asset_name).strip("_")
-    if not safe_asset_name:
-        safe_asset_name = "asset"
+    safe_definition_name = _UNSAFE_PARTITION_VALUE.sub("_", definition_name).strip("_")
+    if not safe_definition_name:
+        safe_definition_name = "asset"
 
     return (
-        root / f"asset={safe_asset_name}" / f"asset_id={asset_id}" / f"run_id={run_id}"
+        root
+        / f"asset={safe_definition_name}"
+        / f"asset_id={request_id}"
+        / f"run_id={run_id}"
     )
 
 
@@ -68,6 +71,11 @@ class NDJSONFragmentWriter:
 
         # Existing evidence may outlive its catalog; never reuse a run directory.
         directory.mkdir(parents=True, exist_ok=False)
+
+    @property
+    def fragments(self) -> list[FragmentFile]:
+        """Completed-file metadata, including files finished before capture failed."""
+        return self._fragments.copy()
 
     def write_rows(self, rows: Mapping[str, Any] | Iterable[Mapping[str, Any]]) -> int:
         if self._finished:
@@ -235,15 +243,21 @@ async def write_fragments(
 ) -> int:
     """Dispatch each yielded value before considering generic iteration."""
     # Import here because asset execution itself imports the capture pipeline.
-    from assquack._asset import AssquackAsset
+    from assquack._artifact import AssquackArtifact
+    from assquack._definition import AssquackDefinition
 
     if value is None:
         return 0
     if isinstance(value, Mapping):
         return writer.write_rows(cast(Mapping[str, Any], value))
-    if isinstance(value, AssquackAsset):
+    if isinstance(value, AssquackDefinition):
         value = await value(assquack_config=config)
-    if isinstance(value, AssquackResult):
+    if isinstance(value, AssquackArtifact):
+        if value.complete:
+            return writer.write_relation(await value.query())
+        data, value.data = value.data, None
+        return await write_fragments(data, writer, config)
+    if isinstance(value, AssquackAsset):
         return writer.write_relation(await value.query())
     if isinstance(value, duckdb.DuckDBPyRelation):
         return writer.write_relation(value)
@@ -290,7 +304,8 @@ async def write_fragments(
         return written
     raise MaterializationError(
         "Assets must return or yield mappings, pandas DataFrames, Arrow tables or "
-        "record batches, DuckDB relations, Assquack results/assets, or iterables "
+        "record batches, DuckDB relations, Assquack definitions/assets/artifacts, "
+        "or iterables "
         "of these values. Decode HTTP responses before returning their JSON data."
     )
 

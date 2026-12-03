@@ -11,7 +11,7 @@ import pytest
 from assquack import AssquackConfig, asset
 from assquack._storage.database import CONNECTION_LOCK, database_operation
 from assquack._storage.fragment_writer import NDJSONFragmentWriter
-from assquack._storage.metadata import MetadataRepository
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 
@@ -27,14 +27,15 @@ def test_cache_hit_logs_skip_without_running_producer(tmp_path, caplog):
 
     caplog.set_level(logging.INFO, logger="assquack")
     first = asyncio.run(snapshot(assquack_config=config))
+    first_manifest = first.manifest
     caplog.clear()
     cached = asyncio.run(snapshot.cache_first()(assquack_config=config))
 
     assert cached.cached and calls == 1
     hit = next(message for message in caplog.messages if "Cache hit:" in message)
     assert "skipping materialization" in hit
-    assert f"publication={first.run_id}" in hit
-    assert f"run={first.run_id}" not in hit
+    assert f"publication={first_manifest.run_id}" in hit
+    assert f"run={first_manifest.run_id}" not in hit
     assert 'table="assquack"."main"."logged_snapshot"' in hit
     assert not any("Stage materialize started" in m for m in caplog.messages)
     assert "Run completed" in caplog.messages[-1]
@@ -63,7 +64,7 @@ def test_cache_miss_reason_matches_actual_decision(tmp_path, caplog, reason):
     )
     expected = {
         "missing": "no current publication",
-        "identity": "current publication belongs to another asset identity",
+        "identity": "current publication belongs to another request identity",
         "expired": "publication expired",
         "table": "published table is missing",
     }[reason]
@@ -83,7 +84,7 @@ def test_failed_publication_has_no_success_log(tmp_path, caplog, monkeypatch):
     def fail(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(MetadataRepository, "mark_run_successful", fail)
+    monkeypatch.setattr(AssquackStore, "mark_run_successful", fail)
     caplog.set_level(logging.INFO, logger="assquack")
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(snapshot(assquack_config=config))
@@ -109,6 +110,7 @@ def test_exports_log_completed_then_skipped_without_payloads(tmp_path, caplog):
 
     caplog.set_level(logging.DEBUG, logger="assquack")
     first = asyncio.run(snapshot(sensitive_value, assquack_config=config))
+    first_manifest = first.manifest
     messages = caplog.messages.copy()
     assert any("Export 1/1 started" in m for m in messages)
     assert any("Export 1/1 completed" in m for m in messages)
@@ -117,7 +119,7 @@ def test_exports_log_completed_then_skipped_without_payloads(tmp_path, caplog):
     asyncio.run(snapshot.cache_first()(sensitive_value, assquack_config=config))
     assert any("Export 1/1 skipped (recorded)" in m for m in caplog.messages)
     assert not any("Export 1/1 started" in m for m in caplog.messages)
-    assert any(f"publication={first.run_id}" in m for m in caplog.messages)
+    assert any(f"publication={first_manifest.run_id}" in m for m in caplog.messages)
     for message in messages + caplog.messages:
         assert sensitive_value not in message
         assert "private-output" not in message

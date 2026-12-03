@@ -13,7 +13,7 @@ import pytest
 from assquack import AssquackConfig, asset
 from assquack._run import ACTIVE_RUNS
 from assquack._storage.database import transaction
-from assquack._storage.metadata import MetadataRepository
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 resolve_module = importlib.import_module("assquack._pipeline.resolve")
@@ -73,7 +73,11 @@ def test_failed_stage_is_recorded_without_losing_the_published_table(
     if failed_stage == "materialize":
         fail_producer = True
     elif failed_stage == "stage":
-        monkeypatch.setattr(stage_module, "replace_schema_strategy", fail)
+        monkeypatch.setattr(
+            importlib.import_module("assquack._storage.schemas"),
+            "replace_schema_strategy",
+            fail,
+        )
     elif failed_stage == "publish":
         monkeypatch.setattr(publish_module.ReplacePublicationStrategy, "publish", fail)
     else:
@@ -110,7 +114,6 @@ def test_failed_stage_is_recorded_without_losing_the_published_table(
 def test_producer_mutates_caller_arguments_without_changing_resolved_identity(
     tmp_path: Path,
 ):
-    from assquack._pipeline.resolve import resolve_request
 
     @asset("main.{selection[endpoint]}", export="{selection[endpoint]}.parquet")
     def source(selection, *, same_selection):
@@ -121,22 +124,24 @@ def test_producer_mutates_caller_arguments_without_changing_resolved_identity(
 
     selection = {"endpoint": "orders", "ids": [1, 2]}
     config = AssquackConfig(home=tmp_path, exports=str(tmp_path / "exports"))
-    expected = resolve_request(
-        source._request((selection,), {"same_selection": selection}, config=config)
+    expected = source.request(
+        (selection,), {"same_selection": selection}, config=config
     )
     result = asyncio.run(
         source(selection, same_selection=selection, assquack_config=config)
     )
+    result_manifest = result.manifest
 
     assert selection == {"endpoint": "changed_by_producer", "ids": [1, 2, 3]}
     assert result.table.table_name == "orders"
-    assert result.row_count == 3
-    assert result.asset_id == expected.asset_id
+    assert result.published_row_count == 3
+    assert result_manifest.request_id == expected.request_id
     assert (tmp_path / "exports/orders.parquet").is_file()
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT asset_id FROM assquack_meta.runs WHERE run_id = ?", [result.run_id]
-        ).fetchone() == (expected.asset_id,)
+            "SELECT request_id FROM assquack_meta.runs WHERE run_id = ?",
+            [result_manifest.run_id],
+        ).fetchone() == (expected.request_id,)
 
 
 def test_resolve_failure_releases_destinations(
@@ -199,7 +204,7 @@ def test_failure_state_save_does_not_replace_the_producer_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     failure = ValueError("producer failed")
-    original_save = MetadataRepository.save_run_state
+    original_save = AssquackStore.save_run_state
 
     def save(repository, run):
         if run.outcome == "failed":
@@ -210,7 +215,7 @@ def test_failure_state_save_does_not_replace_the_producer_error(
     def source():
         raise failure
 
-    monkeypatch.setattr(MetadataRepository, "save_run_state", save)
+    monkeypatch.setattr(AssquackStore, "save_run_state", save)
     with pytest.raises(ValueError) as raised:
         asyncio.run(source(assquack_config=AssquackConfig(home=tmp_path)))
     assert raised.value is failure
@@ -222,7 +227,7 @@ def test_final_state_save_failure_does_not_report_a_successful_call(
 ):
     config = AssquackConfig(home=tmp_path, exports=None)
     failure = RuntimeError("final state save failed")
-    original_save = MetadataRepository.save_run_state
+    original_save = AssquackStore.save_run_state
 
     def save(repository, run):
         if run.outcome == "success":
@@ -233,7 +238,7 @@ def test_final_state_save_failure_does_not_report_a_successful_call(
     def source():
         return [{"id": 1}]
 
-    monkeypatch.setattr(MetadataRepository, "save_run_state", save)
+    monkeypatch.setattr(AssquackStore, "save_run_state", save)
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(source(assquack_config=config))
     assert raised.value is failure
@@ -286,6 +291,7 @@ def test_cached_export_cannot_label_a_concurrent_replacement_as_the_old_run(
         return [{"id": 2}]
 
     first = asyncio.run(original(assquack_config=config))
+    first_manifest = first.manifest
     with inspect_database(config) as connection:
         connection.execute("DELETE FROM assquack_meta.exports")
 
@@ -318,15 +324,16 @@ def test_cached_export_cannot_label_a_concurrent_replacement_as_the_old_run(
     )
     try:
         cached = asyncio.run(original.cache_first()(assquack_config=config))
+        cached_manifest = cached.manifest
     finally:
         for worker in workers:
             worker.join(5)
     assert all(not worker.is_alive() for worker in workers)
     assert not errors
-    assert cached.cached and cached.run_id == first.run_id
+    assert cached.cached and cached_manifest.run_id == first_manifest.run_id
     assert duckdb.read_parquet(str(tmp_path / "exports/shared.parquet")).project(
         "id, _qa_run_id"
-    ).fetchall() == [(1, first.run_id)]
+    ).fetchall() == [(1, first_manifest.run_id)]
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -342,11 +349,17 @@ def test_cache_requires_the_requested_asset_to_still_occupy_the_table(
         return [] if empty else [{"id": value}]
 
     first = asyncio.run(source.cache_first()(1, assquack_config=config))
+    first_manifest = first.manifest
     second = asyncio.run(source.cache_first()(2, assquack_config=config))
+    second_manifest = second.manifest
     refreshed = asyncio.run(source.cache_first()(1, assquack_config=config))
+    refreshed_manifest = refreshed.manifest
     assert calls == [1, 2, 1]
     assert not refreshed.cached
-    assert refreshed.run_id not in (first.run_id, second.run_id)
+    assert refreshed_manifest.run_id not in (
+        first_manifest.run_id,
+        second_manifest.run_id,
+    )
 
 
 def test_retained_result_export_records_the_run_that_now_occupies_the_table(
@@ -360,12 +373,13 @@ def test_retained_result_export_records_the_run_that_now_occupies_the_table(
 
     old = asyncio.run(source(1, assquack_config=config))
     current = asyncio.run(source(2, assquack_config=config))
+    current_manifest = current.manifest
     path = old.export("retained.parquet")
     assert duckdb.read_parquet(path).project("id").fetchall() == [(2,), (2,)]
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT asset_id, run_id, row_count FROM assquack_meta.exports"
-        ).fetchone() == (current.asset_id, current.run_id, 2)
+            "SELECT request_id, run_id, row_count FROM assquack_meta.exports"
+        ).fetchone() == (current_manifest.request_id, current_manifest.run_id, 2)
 
 
 def test_publication_pointer_failure_rolls_back_table_and_success_metadata(
@@ -379,26 +393,25 @@ def test_publication_pointer_failure_rolls_back_table_and_success_metadata(
         return [{"id": value}]
 
     first = asyncio.run(source(assquack_config=config))
-    original_record = MetadataRepository.record_publication
+    first_manifest = first.manifest
+    original_record = AssquackStore.record_publication
 
     def fail_after_pointer_write(repository, table, run_id):
         original_record(repository, table, run_id)
         raise RuntimeError("pointer save failed")
 
     value = 2
-    monkeypatch.setattr(
-        MetadataRepository, "record_publication", fail_after_pointer_write
-    )
+    monkeypatch.setattr(AssquackStore, "record_publication", fail_after_pointer_write)
     with pytest.raises(RuntimeError, match="pointer save failed"):
         asyncio.run(source(assquack_config=config))
     with inspect_database(config) as connection:
         assert connection.execute("SELECT id FROM main.progress").fetchall() == [(1,)]
         assert connection.execute(
-            "SELECT run_id FROM assquack_meta.current_publications"
-        ).fetchone() == (first.run_id,)
+            "SELECT run_id FROM assquack_meta.assets"
+        ).fetchone() == (first_manifest.run_id,)
         assert connection.execute(
             "SELECT status, materialized_at FROM assquack_meta.runs WHERE run_id != ?",
-            [first.run_id],
+            [first_manifest.run_id],
         ).fetchone() == ("failed", None)
 
 
@@ -418,6 +431,7 @@ def test_interrupted_call_preserves_its_committed_publication(
         return [{"id": 1}]
 
     first = asyncio.run(source(assquack_config=config))
+    first_manifest = first.manifest
     with inspect_database(config) as connection:
         connection.execute(
             "UPDATE assquack_meta.runs SET outcome = 'running', export_status = ?",
@@ -425,7 +439,8 @@ def test_interrupted_call_preserves_its_committed_publication(
         )
 
     cached = asyncio.run(source.cache_first()(assquack_config=config))
-    assert cached.cached and cached.run_id == first.run_id
+    cached_manifest = cached.manifest
+    assert cached.cached and cached_manifest.run_id == first_manifest.run_id
     assert calls == 1
     with inspect_database(config) as connection:
         assert connection.execute(

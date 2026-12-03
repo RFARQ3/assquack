@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import timedelta
 
-from assquack._asset import AssetFunction, AssetReturn, AssquackAsset, P
 from assquack._config import AssquackConfig
+from assquack._definition import AssetFunction, AssetReturn, AssquackDefinition, P
 from assquack._options import AssetMode, ExportSpec, validate_options
 
 
@@ -16,13 +16,15 @@ def asset(
     export: str | ExportSpec | None = None,
     cache_expiration: timedelta | None = None,
     config: AssquackConfig | None = None,
-) -> Callable[[AssetFunction[P, AssetReturn]], AssquackAsset[P, AssetReturn]]:
+) -> Callable[[AssetFunction[P, AssetReturn]], AssquackDefinition[P, AssetReturn]]:
     """Declare an Assquack asset without choosing storage placement."""
 
     validate_options(table, mode, cache_expiration)
 
-    def decorate(fn: AssetFunction[P, AssetReturn]) -> AssquackAsset[P, AssetReturn]:
-        return AssquackAsset(
+    def decorate(
+        fn: AssetFunction[P, AssetReturn],
+    ) -> AssquackDefinition[P, AssetReturn]:
+        return AssquackDefinition(
             fn=fn,
             export=export,
             name=name,

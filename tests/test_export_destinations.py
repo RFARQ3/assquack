@@ -120,7 +120,7 @@ def test_local_does_not_read_credentials(tmp_path, monkeypatch):
         side_effect=AssertionError("Local export must not read credentials")
     )
     monkeypatch.setattr("assquack._exports.authentication.credentials.getenv", read)
-    target = destination.resolve("orders.parquet", asset_name="orders")[0]
+    target = destination.resolve("orders.parquet", definition_name="orders")[0]
     destination.export(MagicMock(), TableReference("main", "orders"), target)
     read.assert_not_called()
 
@@ -240,7 +240,7 @@ class SyntheticDestination(ExportDestination):
     _written: list[str] = PrivateAttr(default_factory=list)
 
     def resolve(
-        self, export: str | Mapping[str, str] | None, *, asset_name: str
+        self, export: str | Mapping[str, str] | None, *, definition_name: str
     ) -> tuple[ExportTarget, ...]:
         # A non-file destination is free to interpret the declaration itself.
         return (
@@ -348,5 +348,5 @@ def test_absolute_local_path_keeps_location_with_remote_base(path):
     destination = FileSystemDestination(
         base_uri="abfss://exampleaccount.dfs.core.windows.net/lake"
     )
-    target = destination.resolve(path, asset_name="orders")[0]
+    target = destination.resolve(path, definition_name="orders")[0]
     assert target.resolved_uri == str(Path(path).resolve())

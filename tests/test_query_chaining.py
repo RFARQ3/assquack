@@ -34,7 +34,8 @@ def test_from_first_source_ignores_existing_data_table(tmp_path, sql, params):
         await items()
         with inspect_database(config) as connection:
             connection.execute("CREATE TABLE main.data AS SELECT 999 AS value")
-        rows = await items.query(sql, params)
+        queried_asset = await items()
+        rows = await (queried_asset).query(sql, params)
         assert rows.project("value").fetchall() == [(3,)]
 
     asyncio.run(run())
@@ -56,7 +57,8 @@ def test_python_variable_chains_and_native_materialization(tmp_path, first):
     async def run():
         published = await reports_asset()
         if first == "asset":
-            reports = await reports_asset.query("SELECT day, value")
+            queried_asset = await reports_asset()
+            reports = await (queried_asset).query("SELECT day, value")
         elif first == "result":
             reports = await published.query("SELECT day, value")
         else:
@@ -64,8 +66,8 @@ def test_python_variable_chains_and_native_materialization(tmp_path, first):
         latest = duckdb.query("SELECT * FROM reports WHERE day = ?", params=[2])  # noqa: F841
         summary = duckdb.query("SELECT sum(value) AS total FROM latest")
         assert summary.fetchall() == [(7,)]
-        assert (await output(summary)).row_count == 1
-        assert (await output(summary)).row_count == 1
+        assert (await output(summary)).published_row_count == 1
+        assert (await output(summary)).published_row_count == 1
         assert summary.fetchall() == [(7,)]
         assert duckdb.default_connection() is original_default
         assert duckdb.query("SELECT 42").fetchall() == [(42,)]
@@ -87,15 +89,17 @@ def test_same_database_assets_publish_then_join_in_one_execution(tmp_path):
 
     @asset("silver.joined", config=config)
     async def joined():
-        lhs = await first.query()  # noqa: F841
-        rhs = await second.query()  # noqa: F841
+        queried_asset = await first()
+        lhs = await (queried_asset).query()  # noqa: F841
+        queried_asset = await second()
+        rhs = await (queried_asset).query()  # noqa: F841
         return duckdb.query(
             "SELECT l.id, left_value + right_value AS total "
             "FROM lhs AS l JOIN rhs AS r USING(id)"
         )
 
     result = asyncio.run(joined())
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     assert asyncio.run(result.query("SELECT total")).fetchall() == [(10,)]
 
 
@@ -212,7 +216,8 @@ def test_native_binding_precedence_and_no_retained_caller_frame(tmp_path):
 
     async def run():
         await items()
-        rows = await items.query("SELECT value")
+        queried_asset = await items()
+        rows = await (queried_asset).query("SELECT value")
         unrelated = duckdb.query("SELECT 99 AS value")  # noqa: F841
         __assquack_query__ = rows  # noqa: F841
         assert duckdb.query("SELECT * FROM __assquack_query__").fetchall() == [(3,)]
@@ -241,7 +246,10 @@ def test_native_ctes_compose_through_both_avenues(tmp_path):
     def orders():
         return [{"customer": "a", "amount": 2}, {"customer": "a", "amount": 3}]
 
-    rows = asyncio.run(orders.query("SELECT customer, amount WHERE amount > ?", [1]))
+    queried_asset = asyncio.run(orders())
+    rows = asyncio.run(
+        (queried_asset).query("SELECT customer, amount WHERE amount > ?", [1])
+    )
     sql = (
         "WITH totals AS (SELECT customer, sum(amount) AS total "
         "FROM rows GROUP BY customer) SELECT * FROM totals"

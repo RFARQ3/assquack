@@ -14,7 +14,7 @@ This document defines the developer-facing contract.
 
 ## Package
 
-To inspect publication history, query `assquack_meta.assets` for
+To inspect publication history, query `assquack_meta.requests` for
 `first_materialized_at` and `last_materialized_at`. These nullable timestamps
 describe successful publication, not registration or attempted execution.
 Use `assquack_meta.runs` for attempts and statuses. See the
@@ -29,8 +29,9 @@ changing asset definitions.
 
 ## `@asset`
 
-`@asset` decorates a Python function and returns an `AssquackAsset` definition.
-Calling the asset materializes it and returns an `AssquackResult`.
+`@asset` decorates a Python function and returns an `AssquackDefinition` definition.
+Calling the definition creates a coroutine; awaiting it returns an `AssquackAsset`.
+See [asset concepts](asset-concepts.md) for the ten object boundaries.
 
 The required table-first signature implements the 28 October 2026 clarification
 and supersedes the positional-export API. See the
@@ -97,7 +98,7 @@ within one process; separate writer processes are unsupported. See
 
 Fragment retention is also shared by that table. By default, after both runs
 finish and cleanup succeeds, only B's successful-run fragments remain. A does not
-keep a separate successful fragment set because it has a different asset identity.
+keep a separate successful fragment set because it has a different request identity.
 The three failed-run allowance is shared too. Increasing the
 [retention counts](configuration.md#fragment-retention) keeps more fragment history;
 it does not keep additional versions of the published table.
@@ -174,7 +175,7 @@ as a narrow literal or enum rather than accepted as an arbitrary string. The MVP
 contract is intentionally small: only `"replace"` is valid.
 
 The declared mode is carried into execution and stored as
-`assquack_meta.assets.materialization_mode`. Unsupported modes are rejected
+`assquack_meta.requests.materialization_mode`. Unsupported modes are rejected
 before extraction or database writes. Commit strategies are framework-owned;
 there is no public strategy registration or injection API.
 
@@ -184,11 +185,11 @@ and export base URI belong to Assquack configuration and deployment.
 
 ## Calling Assets
 
-Calling a decorated asset executes the materialization lifecycle and must be
+Calling a decorated definition executes the materialization lifecycle and must be
 awaited: `result = await orders()`. The wrapped producer may be synchronous or
-asynchronous; a successful awaited call returns an `AssquackResult`.
+asynchronous; a successful awaited call returns an `AssquackAsset`.
 
-`AssquackResult` represents the latest materialized table for that asset and
+`AssquackAsset` represents the latest materialized table for that asset and
 should provide:
 
 - `.query(sql=None, params=None)` to query the result table.
@@ -200,24 +201,27 @@ should provide:
 - `.exists()` to check whether the latest successful materialization is
   available.
 
-The result is a table reference plus metadata, not a raw JSON dump or a required
-Parquet fragment.
+The asset is a handle to the maintained table. Its manifest contains the current
+publication; its optional incoming artifact contains that invocation's raw evidence.
 
 ## Querying
 
-Assets and results expose `.query(sql=None, params=None)`.
+Execute a definition first, then query the returned asset. Definitions do not
+provide `.query()` or `.exists()`. `AssquackAsset.query()` and `duckdb.query()`
+read existing data without invoking the producer. The asset's `.manifest` loads
+the current publication and its exports; `.exists()` checks table availability,
+not whether a particular request would hit the cache.
 
-When called on an asset, `.query()` first invokes that bound asset using its normal
-cache policy and optional `assquack_config` override, then queries the returned
-result. A first query materializes a missing asset; an uncached query runs the
-source again. Bound arguments and table templates apply exactly as for an asset
-call. Cache hits skip extraction; expired caches refresh through normal execution.
+```python
+published = await orders.cache_first()()
+relation = await published.query("SELECT count(*)")
+```
 
-`AssquackResult.query()` and `duckdb.query()` read existing data without invoking
-source extraction. Use a saved result or a general query to inspect publication
-after a failed run. Source/materialization failures propagate to the caller.
-Assquack does not pre-validate SQL statement counts or statement types; DuckDB
-parses the SQL used by the query implementation.
+The asset refers to the current table. Its manifest can change when another
+request publishes to that destination. Save `manifest = published.manifest` when
+you need a record of the publication at that moment. `incoming_artifact` describes
+only the incoming data from the call that returned this handle; it is `None` on a
+cache hit. Fragment retention still controls how long that data can be queried.
 
 ### FROM-first result queries
 
@@ -225,7 +229,8 @@ The 5 November 2026 decision replaces the original MVP's `FROM data` contract.
 Callers omit the source `FROM` clause:
 
 ```python
-await orders.query("SELECT count(*)")
+published = await orders()
+await published.query("SELECT count(*)")
 ```
 
 Assquack supplies `FROM "database"."schema"."table"` using the result's known
@@ -244,7 +249,7 @@ The supplied SQL is a continuation of DuckDB's FROM-first syntax, for example
 with `WITH`, save the returned relation in a Python variable and compose it using
 native DuckDB. See [both query avenues](developer-examples.md#composing-queries).
 
-Asset materialization may execute before the relation is returned. The returned
+Executing a definition and querying its returned asset are separate operations. The returned
 SELECT relation is lazy; composing another query does not require fetching its
 rows first. Fetching or displaying results triggers execution.
 
@@ -291,8 +296,10 @@ Different files need distinct attachment names; name/path conflicts fail clearly
 ```python
 import duckdb
 
-employees = await employee_asset.query()
-departments = await department_asset.query()
+employee_data = await employee_asset()
+department_data = await department_asset()
+employees = await employee_data.query()
+departments = await department_data.query()
 joined = duckdb.query(
     "SELECT e.id, d.name FROM employees e "
     "JOIN departments d ON e.department_id = d.id"
@@ -348,13 +355,13 @@ default.
 
 `.cache_first()` returns an asset callable that prefers the latest valid cached
 materialization. If metadata says the cache is valid and the current table still
-exists, the callable returns an `AssquackResult` without rematerializing the
+exists, the callable returns an `AssquackAsset` without rematerializing the
 wrapped function.
 
 Fluent overrides return a new definition without changing the decorated asset:
 `.cache_first(timedelta(minutes=10))` overrides its TTL, `.cache_first()` (or
 explicit `None`) allows unlimited reuse, and `.cache_first(timedelta(0))` forces
-a refresh. Cache policy is not part of asset identity, so these views share the
+a refresh. Cache policy is not part of request identity, so these views share the
 same materialization.
 
 Cache state is based on Assquack metadata tables and the DuckDB current table,
@@ -367,7 +374,7 @@ arguments participate in:
 
 - calling the wrapped Python function;
 - resolving templated export aliases, names, and table conventions;
-- deriving the stable asset identity for metadata and cache lookup.
+- deriving the stable request identity for metadata and cache lookup.
 
 Bound arguments preserve legacy path-template ergonomics without making the API
 depend on a particular orchestration framework.
@@ -375,22 +382,24 @@ depend on a particular orchestration framework.
 ## Call arguments and execution
 
 Calling an asset returns a coroutine. When execution starts, Assquack binds supplied
-and default arguments, selects the effective configuration, and creates an internal
-`AssquackRequest`. Resolve calculates the identity, table and export paths before
-calling the producer. Missing or invalid function arguments are reported when the
+and default arguments, selects the effective configuration, and creates a fully resolved
+`AssquackRequest`, including identity, table and export declarations. The resolve
+stage then registers that identity and checks the cache before calling the producer. Missing or invalid function arguments are reported when the
 call is awaited, because argument binding happens then.
 
 Argument values retain ordinary Python references. Changes to a list or dictionary
 before awaiting are visible to the producer and identity calculation. If the producer
 then mutates that value, the caller sees the mutation too; the already resolved
 identity and paths do not change. Mutable defaults behave like ordinary Python defaults.
-There are no recursive argument copies or per-call configuration snapshots.
+There are no recursive argument copies. Fresh runs save a JSON configuration
+snapshot for diagnostics and later cleanup; execution still uses the selected object.
 
 Derived assets still keep independent options and original templates: formatting
 one derivative cannot overwrite a sibling's export declaration. Configuration is
 shared, so change it before execution or between calls, not during an active call.
 Export resolution still captures its own write paths and credentials for the operation.
-Arguments and configuration are not persisted into run metadata.
+Arbitrary arguments are not persisted. Ordinary configuration fields are saved
+in `runs.config`, with local storage paths resolved to absolute paths.
 
 An `AssquackRun` tracks the five stage outcomes independently of the request.
 See [lifecycle](materialization-lifecycle.md#lifecycle-at-a-glance).
@@ -404,7 +413,8 @@ Asset functions may return or yield batches. Supported inputs are:
 - pandas DataFrames;
 - Arrow Tables and RecordBatches;
 - DuckDB relations owned by the default connection;
-- `AssquackResult` table references and `AssquackAsset` definitions.
+- `AssquackAsset` table references, `AssquackDefinition` definitions and
+  `AssquackArtifact` inputs (raw inputs are consumed; completed artifacts are read).
 
 Asset authors must decode HTTP responses before returning their JSON data.
 Results read their materialized table directly; assets execute with their normal
@@ -483,7 +493,8 @@ dependency. See [configuration](configuration.md) for the config model and
 [implementation tracking](epics/01-mvp/03-query-and-cache.md#asset-options-and-attached-config)
 for acceptance criteria.
 
-Execution, asset `query()` and `exists()` all use this config selection.
+Definition execution uses this config selection. Returned assets use their store
+for queries, existence checks and exports.
 Passing `assquack_config=None` means no call override. `with_options(name=None)`
 restores the table-derived default. Changing `table` updates a default-derived
 name and preserves an explicit `name`. Names retain their original templates:

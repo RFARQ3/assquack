@@ -117,7 +117,7 @@ def test_large_record_materializes_with_one_scan_and_extraction(
 
     config = AssquackConfig(home=tmp_path)
     result = asyncio.run(source(assquack_config=config))
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     assert extractions == 1
     assert len(scans) == 1
     with inspect_database(config) as connection:

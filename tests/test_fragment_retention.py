@@ -13,12 +13,11 @@ from unittest.mock import Mock
 import duckdb
 import pytest
 
-import assquack._pipeline as pipeline
 from assquack import AssquackConfig, IngestionConfig, asset
 from assquack._storage.fragment_writer import fragment_run_directory
-from assquack._storage.metadata import MetadataRepository
 from assquack._storage.retention import prune_fragments
 from assquack._storage.tables import TableReference
+from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
 materialize_module = importlib.import_module("assquack._pipeline.materialize")
@@ -47,10 +46,12 @@ def test_retention_preserves_success_and_three_failures_then_retries_fresh(
         ),
     )
     first = asyncio.run(source(assquack_config=config))
+    first_manifest = first.manifest
     latest = asyncio.run(source(assquack_config=config))
+    latest_manifest = latest.manifest
     root = config.resolved_fragment_directory
     assert not fragment_run_directory(
-        root, "source", first.asset_id, first.run_id
+        root, "source", first_manifest.request_id, first_manifest.run_id
     ).exists()
 
     fail = True
@@ -65,33 +66,35 @@ def test_retention_preserves_success_and_three_failures_then_retries_fresh(
         ).fetchall()
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.retained"
-        ).fetchall() == [(2, latest.run_id)]
+        ).fetchall() == [(2, latest_manifest.run_id)]
         assert connection.execute(
             "SELECT count(*) FROM assquack_meta.runs"
         ).fetchone() == (7,)
     assert len(failures) == 5
     for index, (run_id,) in enumerate(failures):
         assert fragment_run_directory(
-            root, "source", first.asset_id, run_id
+            root, "source", first_manifest.request_id, run_id
         ).exists() == (index < 3)
     assert fragment_run_directory(
-        root, "source", latest.asset_id, latest.run_id
+        root, "source", latest_manifest.request_id, latest_manifest.run_id
     ).exists()
 
     cached = asyncio.run(source.cache_first()(assquack_config=config))
-    assert cached.cached and cached.run_id == latest.run_id
+    cached_manifest = cached.manifest
+    assert cached.cached and cached_manifest.run_id == latest_manifest.run_id
     assert calls == 7
 
     fail = False
     recovered = asyncio.run(source(assquack_config=config))
-    assert recovered.run_id not in {row[0] for row in failures}
+    recovered_manifest = recovered.manifest
+    assert recovered_manifest.run_id not in {row[0] for row in failures}
     assert not fragment_run_directory(
-        root, "source", latest.asset_id, latest.run_id
+        root, "source", latest_manifest.request_id, latest_manifest.run_id
     ).exists()
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.retained"
-        ).fetchall() == [(8, recovered.run_id)]
+        ).fetchall() == [(8, recovered_manifest.run_id)]
 
 
 def test_parameterized_table_names_have_separate_retention(
@@ -103,18 +106,28 @@ def test_parameterized_table_names_have_separate_retention(
 
     config = AssquackConfig(home=tmp_path)
     other = asyncio.run(orders("west", assquack_config=config))
+    other_manifest = other.manifest
     old = asyncio.run(orders("east", assquack_config=config))
+    old_manifest = old.manifest
     current = asyncio.run(orders("east", assquack_config=config))
-    assert other.asset_id != current.asset_id
+    current_manifest = current.manifest
+    assert other_manifest.request_id != current_manifest.request_id
     assert {
         path.name
         for path in (config.resolved_fragment_directory / "asset=orders").iterdir()
-    } == {f"asset_id={other.asset_id}", f"asset_id={current.asset_id}"}
+    } == {
+        f"asset_id={other_manifest.request_id}",
+        f"asset_id={current_manifest.request_id}",
+    }
     root = config.resolved_fragment_directory
-    assert not fragment_run_directory(root, "orders", old.asset_id, old.run_id).exists()
-    assert fragment_run_directory(root, "orders", other.asset_id, other.run_id).exists()
+    assert not fragment_run_directory(
+        root, "orders", old_manifest.request_id, old_manifest.run_id
+    ).exists()
     assert fragment_run_directory(
-        root, "orders", current.asset_id, current.run_id
+        root, "orders", other_manifest.request_id, other_manifest.run_id
+    ).exists()
+    assert fragment_run_directory(
+        root, "orders", current_manifest.request_id, current_manifest.run_id
     ).exists()
 
 
@@ -125,24 +138,24 @@ def seed_run(
     status: str,
     day: int,
     *,
-    asset_id: str = "a" * 64,
+    request_id: str = "a" * 64,
     table: str | None = None,
 ) -> Path:
     timestamp = datetime(2026, 1, day, tzinfo=UTC)
-    table = table or ("other" if asset_id == "b" * 64 else "orders")
+    table = table or ("other" if request_id == "b" * 64 else "orders")
     connection.execute(
-        "INSERT INTO assquack_meta.assets "
-        "(asset_id, asset_name, schema_name, table_name, materialization_mode) "
+        "INSERT INTO assquack_meta.requests "
+        "(request_id, definition_name, schema_name, table_name, materialization_mode) "
         "VALUES (?, 'orders', 'main', ?, 'replace') ON CONFLICT DO NOTHING",
-        [asset_id, table],
+        [request_id, table],
     )
     connection.execute(
         "INSERT INTO assquack_meta.runs "
-        "(run_id, asset_id, status, runtime, materialized_at, outcome, config, "
+        "(run_id, request_id, status, runtime, materialized_at, outcome, config, "
         "schema_name, table_name) VALUES (?, ?, ?, ?, ?, ?, ?, 'main', ?)",
         [
             run_id,
-            asset_id,
+            request_id,
             status,
             timestamp,
             timestamp if status == "success" else None,
@@ -151,7 +164,7 @@ def seed_run(
             table,
         ],
     )
-    directory = fragment_run_directory(root, "orders", asset_id, run_id)
+    directory = fragment_run_directory(root, "orders", request_id, run_id)
     directory.mkdir(parents=True)
     (directory / "fragment=000000.partial").write_text("evidence", encoding="utf-8")
     return directory
@@ -173,7 +186,7 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
             for day in (4, 5, 6)
         ]
         running = seed_run(connection, root, "a" * 32, "running", 1)
-        other = seed_run(connection, root, "b" * 32, "success", 1, asset_id="b" * 64)
+        other = seed_run(connection, root, "b" * 32, "success", 1, request_id="b" * 64)
         orphan = fragment_run_directory(root, "orders", "a" * 64, "c" * 32)
         orphan.mkdir()
         (orphan / "fragment=000000.ndjson").write_text("orphan", encoding="utf-8")
@@ -182,7 +195,7 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
         ).fetchall()
 
         prune_fragments(
-            MetadataRepository(connection),
+            AssquackStore(config),
             TableReference("main", "orders"),
             config.ingestion,
         )
@@ -218,12 +231,13 @@ def test_colliding_orphan_is_not_claimed_by_failed_run_and_later_deleted(
 
     config = AssquackConfig(home=tmp_path)
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     clock.now.return_value += timedelta(seconds=1)
     run_id = hashlib.md5(
-        f"{first.asset_id}:{clock.now.return_value.isoformat()}".encode()
+        f"{first_manifest.request_id}:{clock.now.return_value.isoformat()}".encode()
     ).hexdigest()
     orphan = fragment_run_directory(
-        config.resolved_fragment_directory, "orders", first.asset_id, run_id
+        config.resolved_fragment_directory, "orders", first_manifest.request_id, run_id
     )
     orphan.mkdir()
     evidence = orphan / "fragment=000000.ndjson"
@@ -284,7 +298,7 @@ def test_retention_rejects_redirected_directories(
             link.symlink_to(target, target_is_directory=True)
 
         prune_fragments(
-            MetadataRepository(connection),
+            AssquackStore(config),
             TableReference("main", "orders"),
             config.ingestion,
         )
@@ -312,7 +326,7 @@ def test_unknown_content_prevents_partial_deletion(
         else:
             extra.write_text("unknown", encoding="utf-8")
         prune_fragments(
-            MetadataRepository(connection),
+            AssquackStore(config),
             TableReference("main", "orders"),
             config.ingestion,
         )
@@ -337,6 +351,7 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
 
     config = AssquackConfig(home=tmp_path)
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     with inspect_database(config, bootstrap=True) as connection:
         old = seed_run(
             connection,
@@ -344,7 +359,7 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
             "f" * 32,
             "success",
             1,
-            asset_id=first.asset_id,
+            request_id=first_manifest.request_id,
         )
     original_unlink = Path.unlink
 
@@ -360,7 +375,8 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
             asyncio.run(orders(assquack_config=config))
     else:
         result = asyncio.run(orders(assquack_config=config))
-        assert result.run_id != first.run_id
+        result_manifest = result.manifest
+        assert result_manifest.run_id != first_manifest.run_id
     assert old.exists()
     assert "synthetic cleanup denial" in caplog.text
     with inspect_database(config) as connection:
@@ -372,7 +388,7 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
         if fail:
             assert connection.execute(
                 "SELECT _qa_run_id FROM main.orders"
-            ).fetchone() == (first.run_id,)
+            ).fetchone() == (first_manifest.run_id,)
 
 
 def test_cache_hit_recovers_interrupted_runs_without_reextracting(
@@ -388,26 +404,35 @@ def test_cache_hit_recovers_interrupted_runs_without_reextracting(
 
     config = AssquackConfig(home=tmp_path)
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         stale = [
             seed_run(
-                connection, root, str(day) * 32, "running", day, asset_id=first.asset_id
+                connection,
+                root,
+                str(day) * 32,
+                "running",
+                day,
+                request_id=first_manifest.request_id,
             )
             for day in range(1, 5)
         ]
         unrelated = seed_run(
-            connection, root, "f" * 32, "running", 1, asset_id="b" * 64
+            connection, root, "f" * 32, "running", 1, request_id="b" * 64
         )
 
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
+    cached_manifest = cached.manifest
 
-    assert cached.cached and cached.run_id == first.run_id
+    assert cached.cached and cached_manifest.run_id == first_manifest.run_id
     assert calls == 1
     assert not stale[0].exists()
     assert all(path.exists() for path in stale[1:])
     assert unrelated.exists()
-    assert fragment_run_directory(root, "orders", first.asset_id, first.run_id).exists()
+    assert fragment_run_directory(
+        root, "orders", first_manifest.request_id, first_manifest.run_id
+    ).exists()
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT count(*) FROM assquack_meta.runs WHERE status = 'failed' "
@@ -415,7 +440,7 @@ def test_cache_hit_recovers_interrupted_runs_without_reextracting(
             "AND failed_stage IS NULL AND outcome = 'failed'"
         ).fetchone() == (4,)
         assert connection.execute(
-            "SELECT status FROM assquack_meta.runs WHERE asset_id = ?", ["b" * 64]
+            "SELECT status FROM assquack_meta.runs WHERE request_id = ?", ["b" * 64]
         ).fetchone() == ("running",)
 
 
@@ -431,12 +456,10 @@ def test_catalog_cleanup_failure_preserves_successful_result(
     def fail_selection(self, table, successful_runs, failed_runs):
         raise duckdb.IOException("synthetic catalog cleanup failure")
 
-    monkeypatch.setattr(
-        MetadataRepository, "find_obsolete_fragment_runs", fail_selection
-    )
+    monkeypatch.setattr(AssquackStore, "find_obsolete_fragment_runs", fail_selection)
     config = AssquackConfig(home=tmp_path)
     result = asyncio.run(orders(assquack_config=config))
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     assert "synthetic catalog cleanup failure" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -454,7 +477,7 @@ def test_equal_timestamps_still_retain_exactly_three_failed_runs(
             seed_run(connection, root, str(number) * 32, "failed", 1)
             for number in range(1, 6)
         ]
-        metadata = MetadataRepository(connection)
+        metadata = AssquackStore(config)
         prune_fragments(metadata, TableReference("main", "orders"), config.ingestion)
         retained = {path for path in directories if path.exists()}
         assert len(retained) == 3
@@ -493,7 +516,7 @@ def test_cancelled_capture_keeps_evidence_and_retry_starts_fresh(
     asyncio.run(cancel_capture())
     with inspect_database(config) as connection:
         row = connection.execute(
-            "SELECT run_id, status, asset_id FROM assquack_meta.runs"
+            "SELECT run_id, status, request_id FROM assquack_meta.runs"
         ).fetchone()
         assert row is not None and row[1] == "failed"
         failed_id = row[0]
@@ -505,7 +528,8 @@ def test_cancelled_capture_keeps_evidence_and_retry_starts_fresh(
 
     interrupted = False
     result = asyncio.run(source(assquack_config=config))
-    assert result.run_id != failed_id
+    result_manifest = result.manifest
+    assert result_manifest.run_id != failed_id
     assert failed_directory.exists()
     with inspect_database(config) as connection:
         assert connection.execute("SELECT id FROM main.cancelled").fetchall() == [(2,)]
@@ -521,13 +545,13 @@ def test_staging_cleanup_failure_does_not_report_committed_run_as_failed(
         return [{"id": 1}]
 
     monkeypatch.setattr(
-        pipeline,
+        importlib.import_module("assquack._pipeline.stage"),
         "drop_shaped_staging",
         Mock(side_effect=duckdb.IOException("staging cleanup failed")),
     )
     config = AssquackConfig(home=tmp_path)
     result = asyncio.run(orders(assquack_config=config))
-    assert result.row_count == 1
+    assert result.published_row_count == 1
     assert "staging cleanup failed" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -546,7 +570,7 @@ def test_abort_cleanup_failure_does_not_mask_extraction_error(
         raise RuntimeError("original extraction error")
 
     monkeypatch.setattr(
-        materialize_module.NDJSONFragmentWriter,
+        importlib.import_module("assquack._collector").NDJSONFragmentWriter,
         "abort",
         Mock(side_effect=OSError("abort cleanup failed")),
     )
@@ -561,7 +585,9 @@ def test_abort_cleanup_failure_does_not_mask_extraction_error(
 
 
 @pytest.mark.parametrize("successful,failed", [(1, 3), (2, 1), (0, 0)])
-def test_arguments_and_asset_names_share_table_retention(tmp_path, successful, failed):
+def test_arguments_and_definition_names_share_table_retention(
+    tmp_path, successful, failed
+):
     @asset("main.shared", name="first")
     def first(value: int, fail: bool = False):
         if fail:
@@ -589,22 +615,24 @@ def test_arguments_and_asset_names_share_table_retention(tmp_path, successful, f
 
     with inspect_database(config) as connection:
         records = connection.execute(
-            "SELECT r.run_id, r.asset_id, a.asset_name, r.status "
-            "FROM assquack_meta.runs r JOIN assquack_meta.assets a USING (asset_id) "
+            "SELECT r.run_id, r.request_id, a.definition_name, r.status "
+            "FROM assquack_meta.runs r "
+            "JOIN assquack_meta.requests a USING (request_id) "
             "ORDER BY runtime DESC"
         ).fetchall()
         assert connection.execute("SELECT value FROM main.shared").fetchall() == [(3,)]
         assert len(records) == 9
     kept = {"success": 0, "failed": 0}
-    for run_id, asset_id, name, status in records:
+    for run_id, request_id, name, status in records:
         directory = fragment_run_directory(
-            config.resolved_fragment_directory, name, asset_id, run_id
+            config.resolved_fragment_directory, name, request_id, run_id
         )
         if directory.exists():
             kept[status] += 1
     assert kept == {"success": successful, "failed": failed}
     cached = asyncio.run(second.cache_first()(3, assquack_config=config))
-    assert cached.cached and cached.run_id == successes[-1].run_id
+    cached_manifest = cached.manifest
+    assert cached.cached and cached_manifest.run_id == successes[-1].run_id
 
 
 def test_changed_fragment_root_cleans_original_directory(tmp_path):
@@ -621,15 +649,20 @@ def test_changed_fragment_root_cleans_original_directory(tmp_path):
         ingestion=IngestionConfig(fragment_directory=tmp_path / "second-root"),
     )
     first = asyncio.run(orders(1, assquack_config=first_config))
+    first_manifest = first.manifest
     latest = asyncio.run(orders(2, assquack_config=second_config))
+    latest_manifest = latest.manifest
     assert not fragment_run_directory(
-        first_config.resolved_fragment_directory, "orders", first.asset_id, first.run_id
+        first_config.resolved_fragment_directory,
+        "orders",
+        first_manifest.request_id,
+        first_manifest.run_id,
     ).exists()
     assert fragment_run_directory(
         second_config.resolved_fragment_directory,
         "orders",
-        latest.asset_id,
-        latest.run_id,
+        latest_manifest.request_id,
+        latest_manifest.run_id,
     ).exists()
 
 
@@ -640,14 +673,23 @@ def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
 
     config = AssquackConfig(home=tmp_path)
     first = asyncio.run(source(assquack_config=config))
+    first_manifest = first.manifest
     second_asset = source.with_options(table="main.second")
     second = asyncio.run(second_asset(assquack_config=config))
+    second_manifest = second.manifest
     latest = asyncio.run(second_asset(assquack_config=config))
-    assert first.asset_id == second.asset_id == latest.asset_id
+    latest_manifest = latest.manifest
+    assert (
+        first_manifest.request_id
+        == second_manifest.request_id
+        == latest_manifest.request_id
+    )
     root = config.resolved_fragment_directory
-    assert fragment_run_directory(root, "shared", first.asset_id, first.run_id).exists()
+    assert fragment_run_directory(
+        root, "shared", first_manifest.request_id, first_manifest.run_id
+    ).exists()
     assert not fragment_run_directory(
-        root, "shared", second.asset_id, second.run_id
+        root, "shared", second_manifest.request_id, second_manifest.run_id
     ).exists()
 
 
@@ -661,6 +703,7 @@ def test_same_table_name_in_other_destinations_has_separate_retention(
 
     config = AssquackConfig(home=tmp_path / "first")
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     other_config = (
         AssquackConfig(home=tmp_path / "second", attachment_name="second")
         if other_destination == "database"
@@ -674,7 +717,10 @@ def test_same_table_name_in_other_destinations_has_separate_retention(
     asyncio.run(other_asset(assquack_config=other_config))
     asyncio.run(other_asset(assquack_config=other_config))
     assert fragment_run_directory(
-        config.resolved_fragment_directory, "orders", first.asset_id, first.run_id
+        config.resolved_fragment_directory,
+        "orders",
+        first_manifest.request_id,
+        first_manifest.run_id,
     ).exists()
 
 
@@ -687,17 +733,29 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
             "UPDATE assquack_meta.runs SET outcome='running', export_status='running'"
         )
         abandoned = seed_run(
-            connection, root, "2" * 32, "running", 2, asset_id="b" * 64, table="orders"
+            connection,
+            root,
+            "2" * 32,
+            "running",
+            2,
+            request_id="b" * 64,
+            table="orders",
         )
         published = seed_run(
-            connection, root, "3" * 32, "success", 3, asset_id="c" * 64, table="orders"
+            connection,
+            root,
+            "3" * 32,
+            "success",
+            3,
+            request_id="c" * 64,
+            table="orders",
         )
         connection.execute(
             "UPDATE assquack_meta.runs SET outcome='failed', export_status='failed' "
             "WHERE run_id=?",
             ["3" * 32],
         )
-        repository = MetadataRepository(connection)
+        repository = AssquackStore(config)
         table = TableReference("main", "orders")
         repository.recover_interrupted_runs(table, ("1" * 32,))
         prune_fragments(
@@ -747,10 +805,11 @@ def test_run_config_snapshot_keeps_nested_settings_and_resolved_paths(
         return [{"id": 1}]
 
     result = asyncio.run(orders(assquack_config=config))
+    result_manifest = result.manifest
     with inspect_database(config) as connection:
         row = connection.execute(
             "SELECT config, typeof(config) FROM assquack_meta.runs WHERE run_id=?",
-            [result.run_id],
+            [result_manifest.run_id],
         ).fetchone()
     assert row is not None and row[1] == "JSON"
     snapshot = json.loads(row[0])
@@ -778,7 +837,8 @@ def test_run_config_snapshot_keeps_nested_settings_and_resolved_paths(
     )
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT config FROM assquack_meta.runs WHERE run_id=?", [result.run_id]
+            "SELECT config FROM assquack_meta.runs WHERE run_id=?",
+            [result_manifest.run_id],
         ).fetchone() == (row[0],)
 
 
@@ -802,11 +862,12 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
         return [{"id": value}]
 
     first = asyncio.run(orders(1, assquack_config=first_config))
+    first_manifest = first.manifest
     first_directory = fragment_run_directory(
         original / "relative-fragments",
         "orders",
-        first.asset_id,
-        first.run_id,
+        first_manifest.request_id,
+        first_manifest.run_id,
     )
     assert first_directory.exists()
     monkeypatch.chdir(later)
@@ -817,10 +878,11 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
         ),
     )
     second = asyncio.run(orders(2, assquack_config=second_config))
+    second_manifest = second.manifest
     assert not first_directory.exists()
     assert fragment_run_directory(
         later / "relative-fragments",
         "orders",
-        second.asset_id,
-        second.run_id,
+        second_manifest.request_id,
+        second_manifest.run_id,
     ).exists()

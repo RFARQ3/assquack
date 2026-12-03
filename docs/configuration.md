@@ -62,7 +62,7 @@ be validated by Pydantic before Assquack uses it.
 
 Use `@asset("sales.orders", config=config)` to attach a project config, or
 `orders.with_options(config=other_config)` for an independent asset copy.
-Execution, asset queries and existence checks select the explicit
+Definition execution selects the explicit
 `assquack_config` call override, then the attached config, then ordinary
 `AssquackConfig()` defaults. Objects are selected whole, not merged or deep-copied.
 Selection happens when execution starts. Change shared configuration before
@@ -91,7 +91,7 @@ No `.env` file is read.
 import assquack
 import duckdb
 
-rows = duckdb.query("SELECT count(*) FROM assquack_meta.assets")
+rows = duckdb.query("SELECT count(*) FROM assquack_meta.requests")
 ```
 
 `ASSQUACK_HOME` is the base local directory for Assquack runtime state. When it

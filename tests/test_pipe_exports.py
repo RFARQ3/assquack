@@ -27,7 +27,7 @@ from database_helpers import inspect_database
 )
 def test_pipe_aliases_expand_in_order(tmp_path: Path, alias: str, stem: str) -> None:
     targets = parse_export_targets(
-        alias, asset_name="customer_summary", base_uri=str(tmp_path / "exports")
+        alias, definition_name="customer_summary", base_uri=str(tmp_path / "exports")
     )
     assert [t.format for t in targets] == ["parquet", "csv", "json"]
     assert [t.role for t in targets] == ["default", "legacy", "legacy"]
@@ -86,7 +86,7 @@ def test_invalid_declarations_fail_before_extraction(
 def test_structured_extensionless_alias(tmp_path: Path, format_name: str) -> None:
     (target,) = parse_export_targets(
         {"uri": "bronze/orders", "format": format_name},
-        asset_name="orders",
+        definition_name="orders",
         base_uri=str(tmp_path / "exports"),
     )
     assert target.logical_uri == f"mad://bronze/orders.{format_name}"
@@ -114,6 +114,7 @@ def test_actual_formats_contents_manifests_and_cache(
         home=tmp_path, exports=FileSystemDestination(base_uri=str(tmp_path / "exports"))
     )
     result = asyncio.run(orders.cache_first()(assquack_config=config))
+    result_manifest = result.manifest
     output = Path(str(tmp_path / "exports"))
     with inspect_database(config) as db:
         parquet_rows = db.execute(
@@ -135,7 +136,7 @@ def test_actual_formats_contents_manifests_and_cache(
         {"header": True},
         {"array": False},
     ]
-    assert {r[4] for r in manifests} == {result.run_id}
+    assert {r[4] for r in manifests} == {result_manifest.run_id}
 
     json_rows = [
         json.loads(line)
@@ -147,14 +148,20 @@ def test_actual_formats_contents_manifests_and_cache(
     assert [r["text"] for r in csv_rows] == [r["text"] for r in rows]
     assert csv_rows[0]["optional"] == ""
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
-    assert cached.cached and cached.run_id == result.run_id and calls == 1
+    cached_manifest = cached.manifest
+    assert (
+        cached.cached
+        and cached_manifest.run_id == result_manifest.run_id
+        and calls == 1
+    )
 
     # A missing secondary manifest requires only that output to be retried.
     with inspect_database(config) as db:
         db.execute("DELETE FROM assquack_meta.exports WHERE format = 'json'")
     refreshed = asyncio.run(orders.cache_first()(assquack_config=config))
+    refreshed_manifest = refreshed.manifest
     assert refreshed.cached and calls == 1
-    assert refreshed.run_id == result.run_id
+    assert refreshed_manifest.run_id == result_manifest.run_id
 
 
 @pytest.mark.parametrize("failure_format", ["csv", "json"])
@@ -225,7 +232,7 @@ def test_all_formats_use_azure_auth_and_native_copy(
     )
     destination = config.export_destination
     assert isinstance(destination, FileSystemDestination)
-    targets = destination.resolve("orders.parquet|csv|json", asset_name="orders")
+    targets = destination.resolve("orders.parquet|csv|json", definition_name="orders")
     for target in targets:
         connection = MagicMock(spec=duckdb.DuckDBPyConnection)
         destination.export(connection, TableReference("main", "orders"), target)
@@ -260,7 +267,7 @@ def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
         home=tmp_path, exports=FileSystemDestination(base_uri=str(tmp_path / "exports"))
     )
     result = asyncio.run(empty(assquack_config=config))
-    assert result.row_count == 0
+    assert result.published_row_count == 0
     output = Path(str(tmp_path / "exports"))
     assert (output / "empty.json").read_text() == ""
     with (output / "empty.csv").open(newline="") as file:

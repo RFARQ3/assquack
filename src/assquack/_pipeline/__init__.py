@@ -5,21 +5,20 @@ from __future__ import annotations
 import logging
 from contextlib import ExitStack
 
+from assquack._asset import AssquackAsset
 from assquack._pipeline.export import export
 from assquack._pipeline.materialize import materialize
 from assquack._pipeline.publish import publish
 from assquack._pipeline.resolve import resolve
-from assquack._pipeline.stage import drop_shaped_staging, stage
+from assquack._pipeline.stage import stage
 from assquack._request import AssquackRequest
-from assquack._result import AssquackResult
 from assquack._run import ACTIVE_RUNS, AssquackRun
-from assquack._storage.database import CONNECTION_LOCK, database_operation, transaction
-from assquack._storage.retention import prune_fragments
+from assquack._storage.database import CONNECTION_LOCK
 
 _LOGGER = logging.getLogger(__name__)
 
 
-async def run_pipeline(request: AssquackRequest) -> AssquackResult:
+async def run_pipeline(request: AssquackRequest) -> AssquackAsset:
     """Run each stage and record export progress, the outcome and any failure.
 
     The work helpers do not manage invocation outcomes. Publication and its success
@@ -28,7 +27,7 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
     run = AssquackRun(request)
     resources = ExitStack()
     try:
-        # 1. Resolve asset identity, check the cache and prepare the export destination.
+        # 1. Register request identity, check the cache and prepare exports.
         with run.stage("resolve"):
             resolve(run, resources)
 
@@ -38,7 +37,7 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 await materialize(run)
 
         # Hold the database lock through staging (3), publication (4) and export (5).
-        with database_operation(run.config) as connection:
+        with run.storage.connection():
             # 3. Stage the fragments using DuckDB's inferred columns and types.
             if run.cached is None:
                 with run.stage("stage"):
@@ -46,9 +45,9 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
 
             # 4. Publish the table and its success metadata in one transaction.
             if run.cached is None:
-                with run.stage("publish"), transaction(connection):
+                with run.stage("publish"), run.storage.transaction():
                     publish(run)
-                run.log("Publication committed: rows=%d", run.row_count)
+                run.log("Publication committed: rows=%d", run.published_row_count)
 
             # 5. Export the publication, retaining each completed file's record.
             with run.stage("export"):
@@ -70,14 +69,11 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 run.fail(None, error)
                 raise
 
-        return AssquackResult(
-            config=run.config,
-            asset_id=run.resolved.asset_id,
-            asset_name=run.resolved.asset_name,
-            run_id=run.cached.run_id if run.cached else run.id,
-            table=run.resolved.table,
-            row_count=run.row_count,
+        return AssquackAsset(
+            store=run.storage,
+            table=run.request.table,
             cached=run.cached is not None,
+            incoming_artifact=run.artifact if run.cached is None else None,
         )
     finally:
         cleanup(run)
@@ -94,29 +90,17 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 "Run completed in %d ms: cached=%s rows=%d publication=%s",
                 run.duration_ms,
                 run.cached is not None,
-                run.row_count,
+                run.published_row_count,
                 run.cached.run_id if run.cached else run.id,
             )
 
 
 def cleanup(run: AssquackRun) -> None:
     """Drop the candidate table and prune fragments after the run's outcome is known."""
-    if run.metadata is None:
+    if run.store is None:
         return
     try:
-        with database_operation(run.config) as connection:
-            if run.candidate_table is not None:
-                try:
-                    drop_shaped_staging(connection, run.candidate_table)
-                except Exception:
-                    _LOGGER.warning(
-                        "Could not drop staging for run %s", run.run_id, exc_info=True
-                    )
-            prune_fragments(
-                run.repository,
-                run.resolved.table,
-                run.config.ingestion,
-            )
+        run.storage.cleanup(run.artifact, run.request.table)
     except Exception:
         _LOGGER.warning("Could not clean up run %s", run.run_id, exc_info=True)
     finally:

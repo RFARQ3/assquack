@@ -191,7 +191,7 @@ The key changes are:
 
 In practice, an Assquack asset should still feel familiar. This sketch follows
 the [approved FROM-first contract](developer-api.md#from-first-result-queries),
-implemented by the asset and result query methods:
+implemented by the published asset query method:
 
 ```python
 from assquack import asset
@@ -200,7 +200,8 @@ from assquack import asset
 async def orders():
     yield [{"id": 1, "status": "open"}]
 
-result = await orders.cache_first().query("SELECT *")
+published_orders = await orders.cache_first()
+result = await published_orders.query("SELECT *")
 ```
 
 The runtime captures rows in local NDJSON fragments, infers a typed staging

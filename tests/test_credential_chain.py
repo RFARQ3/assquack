@@ -38,7 +38,7 @@ def test_supported_chain_inputs_are_captured_and_restrict_duckdb(
 ):
     values = {"AZURE_TENANT_ID": "tenant", "AZURE_CLIENT_ID": "client", **extra}
     output, read = destination(monkeypatch, values, method)
-    targets = output.resolve("orders.parquet|json", asset_name="orders")
+    targets = output.resolve("orders.parquet|json", definition_name="orders")
     assert len({target.destination_fingerprint for target in targets}) == 1
     names = [call.args[0] for call in read.call_args_list]
     assert all(names.count(name) == 1 for name in CHAIN_ENVIRONMENT_NAMES)
@@ -77,7 +77,7 @@ def test_supported_chain_inputs_are_captured_and_restrict_duckdb(
 def test_incomplete_chain_fails_before_export(values, method, monkeypatch):
     output, _ = destination(monkeypatch, values, method)
     with pytest.raises(ConfigurationError, match="AZURE_TENANT_ID") as caught:
-        output.resolve("orders.parquet", asset_name="orders")
+        output.resolve("orders.parquet", definition_name="orders")
     assert "synthetic-secret" not in str(caught.value)
     assert output._resolved is None
 
@@ -90,7 +90,7 @@ def test_each_captured_environment_input_affects_fingerprint(name, monkeypatch):
         "AZURE_CLIENT_SECRET": "synthetic-first",
     }
     output, _ = destination(monkeypatch, values)
-    first = output.resolve("orders.parquet", asset_name="orders")[0]
+    first = output.resolve("orders.parquet", definition_name="orders")[0]
     values[name] = "synthetic-changed"
-    second = output.resolve("other.csv", asset_name="orders")[0]
+    second = output.resolve("other.csv", definition_name="orders")[0]
     assert first.destination_fingerprint != second.destination_fingerprint

@@ -32,7 +32,7 @@ import assquack
 import duckdb
 assert duckdb.query("SELECT current_database()").fetchone() == ("people data",)
 assert duckdb.query("SELECT current_setting('threads')").fetchone() == (2,)
-assert duckdb.query("SELECT count(*) FROM assquack_meta.assets").fetchone() == (0,)
+assert duckdb.query("SELECT count(*) FROM assquack_meta.requests").fetchone() == (0,)
 duckdb.execute("CREATE TABLE IF NOT EXISTS saved AS SELECT 42 AS id")
 assert duckdb.query("SELECT id FROM saved").fetchone() == (42,)
 """

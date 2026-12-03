@@ -7,7 +7,6 @@ import pytest
 
 from assquack import AssquackConfig, FileSystemDestination, asset
 from assquack._options import ExportSpec
-from assquack._pipeline.resolve import resolve_request
 
 
 def test_sibling_requests_keep_their_own_formatted_options():
@@ -21,26 +20,26 @@ def test_sibling_requests_keep_their_own_formatted_options():
 
     orders = source.with_arguments(endpoint="orders")
     customers = source.with_arguments(endpoint="customers")
-    first = orders._request((), {})
-    second = customers._request((), {})
-    overridden = orders._request((), {"endpoint": "returns"})
+    first = orders.request((), {})
+    second = customers.request((), {})
+    overridden = orders.request((), {"endpoint": "returns"})
 
-    assert resolve_request(first).table.table_name == "orders"
-    assert resolve_request(first).asset_name == "source_orders"
-    assert resolve_request(first).export == {
+    assert first.table.table_name == "orders"
+    assert first.definition_name == "source_orders"
+    assert first.export == {
         "uri": "raw/orders.parquet",
         "format": "parquet",
     }
-    assert resolve_request(second).export == {
+    assert second.export == {
         "uri": "raw/customers.parquet",
         "format": "parquet",
     }
-    assert resolve_request(overridden).export == {
+    assert overridden.export == {
         "uri": "raw/returns.parquet",
         "format": "parquet",
     }
-    assert orders.export == resolve_request(first).export
-    assert customers.export == resolve_request(second).export
+    assert orders.export == first.export
+    assert customers.export == second.export
     assert source.table == "bronze.{endpoint}"
     assert source.export == {"uri": "raw/{endpoint}.parquet", "format": "parquet"}
 
@@ -54,24 +53,24 @@ def test_option_overrides_do_not_change_an_existing_request_or_base_templates():
     def source(endpoint: str):
         raise AssertionError("Creating requests must not execute the producer")
 
-    first = source._request((), {"endpoint": "orders"})
+    first = source.request((), {"endpoint": "orders"})
     export: ExportSpec = {"uri": "processed/{endpoint}.csv", "format": "csv"}
     configured = source.with_options(
         table="silver.{endpoint}", export=export, cache_expiration=None
     )
     export["uri"] = "changed.csv"
-    second = configured._request((), {"endpoint": "customers"})
+    second = configured.request((), {"endpoint": "customers"})
 
-    assert resolve_request(first).table.schema_name == "bronze"
-    assert resolve_request(first).export == "raw/orders.parquet"
-    assert resolve_request(first).use_cache
-    assert resolve_request(first).cache_expiration == timedelta(hours=1)
-    assert resolve_request(second).table.schema_name == "silver"
-    assert resolve_request(second).export == {
+    assert first.table.schema_name == "bronze"
+    assert first.export == "raw/orders.parquet"
+    assert first.use_cache
+    assert first.cache_expiration == timedelta(hours=1)
+    assert second.table.schema_name == "silver"
+    assert second.export == {
         "uri": "processed/customers.csv",
         "format": "csv",
     }
-    assert not resolve_request(second).use_cache
+    assert not second.use_cache
     assert source.export == "raw/{endpoint}.parquet"
 
 
@@ -82,15 +81,15 @@ def test_export_declaration_changes_do_not_rewrite_an_existing_request():
     def source(endpoint: str):
         raise AssertionError("Creating requests must not execute the producer")
 
-    request = source._request((), {"endpoint": "orders"})
+    request = source.request((), {"endpoint": "orders"})
     export["uri"] = "changed.csv"
     export["format"] = "csv"
 
-    assert resolve_request(request).export == {
+    assert request.export == {
         "uri": "raw/orders.parquet",
         "format": "parquet",
     }
-    assert resolve_request(source._request((), {"endpoint": "customers"})).export == {
+    assert (source.request((), {"endpoint": "customers"})).export == {
         "uri": "raw/customers.parquet",
         "format": "parquet",
     }
@@ -127,7 +126,7 @@ def test_pending_call_uses_current_nested_arguments(tmp_path, argument_source):
 
     filters["ids"].append(3)
     result = asyncio.run(pending)
-    assert result.row_count == 3
+    assert result.published_row_count == 3
     assert asyncio.run(result.query("SELECT id ORDER BY id")).fetchall() == [
         (1,),
         (2,),
@@ -144,7 +143,7 @@ def test_request_uses_effective_config_reference(tmp_path, config_source):
     def source():
         raise AssertionError("Binding configuration must not execute the producer")
 
-    request = source._request(
+    request = source.request(
         (), {}, config=override if config_source == "call" else None
     )
     if config_source == "default":
@@ -163,11 +162,12 @@ def test_call_resolves_arguments_and_config_when_awaited(tmp_path):
     pending = source(selection, assquack_config=config)
     selection["endpoint"] = "customers"
     config.exports = FileSystemDestination(base_uri=str(tmp_path / "second"))
-    expected = resolve_request(source._request((selection,), {}, config=config))
+    expected = source.request((selection,), {}, config=config)
     result = asyncio.run(pending)
+    result_manifest = result.manifest
 
     assert result.table.table_name == "customers"
-    assert result.asset_id == expected.asset_id
+    assert result_manifest.request_id == expected.request_id
     assert result.config is config
     assert asyncio.run(result.query()).fetchall()[0][2] == "customers"
     assert (tmp_path / "second/customers.parquet").is_file()

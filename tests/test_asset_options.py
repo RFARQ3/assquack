@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from assquack import AssquackConfig, asset
-from assquack._pipeline.resolve import resolve_request
+from database_helpers import stored_asset
 
 
 def test_default_names_follow_option_and_argument_copies():
@@ -25,7 +25,7 @@ def test_default_names_follow_option_and_argument_copies():
     assert changed == opposite
     rebound = changed.with_options().with_arguments(endpoint="items")
     assert rebound.name == "silver.items"
-    assert resolve_request(rebound._request((), {})).asset_name == "silver.items"
+    assert (rebound.request((), {})).definition_name == "silver.items"
     assert source.name == "bronze.{endpoint}" and bound.name == "bronze.orders"
 
 
@@ -115,19 +115,20 @@ def test_config_precedence_execution_query_exists_and_clear(
         calls += 1
         return [{"value": calls}]
 
-    assert not rows.exists() and not rows.exists(assquack_config=override)
+    assert not stored_asset(rows).exists() and not stored_asset(rows, override).exists()
     asyncio.run(rows())
-    assert rows.exists() and not rows.exists(assquack_config=override)
+    assert stored_asset(rows).exists() and not stored_asset(rows, override).exists()
     asyncio.run(rows(assquack_config=override))
-    assert asyncio.run(rows.query("SELECT value")).fetchall() == [(1,)]
-    assert asyncio.run(
-        rows.query("SELECT value", assquack_config=override)
-    ).fetchall() == [(2,)]
+    queried_asset = asyncio.run(rows())
+    assert asyncio.run((queried_asset).query("SELECT value")).fetchall() == [(1,)]
+    queried_asset = asyncio.run(rows(assquack_config=override))
+    assert asyncio.run((queried_asset).query("SELECT value")).fetchall() == [(2,)]
     assert asyncio.run(rows()).cached
     cleared = rows.with_options(config=None)
-    assert not cleared.exists()
+    assert not stored_asset(cleared).exists()
     asyncio.run(cleared())
-    assert asyncio.run(cleared.query("SELECT value")).fetchall() == [(3,)]
+    queried_asset = asyncio.run(cleared())
+    assert asyncio.run((queried_asset).query("SELECT value")).fetchall() == [(3,)]
     assert rows.config is attached
     assert asyncio.run(rows.with_options(config=override)()).cached
     assert calls == 3
@@ -166,7 +167,7 @@ def test_nested_returned_assets_use_parent_override(tmp_path: Path):
 
     result = asyncio.run(parent(assquack_config=override))
     assert asyncio.run(result.query("SELECT id")).fetchall() == [(7,)]
-    assert child.exists(assquack_config=override)
+    assert stored_asset(child, override).exists()
     assert not child_config.resolved_database_path.exists()
     assert not parent_config.resolved_database_path.exists()
 
@@ -184,4 +185,4 @@ def test_direct_nested_calls_use_their_attached_shared_config(tmp_path: Path):
 
     result = asyncio.run(parent())
     assert asyncio.run(result.query("SELECT id")).fetchall() == [(9,)]
-    assert child.exists() and parent.exists()
+    assert stored_asset(child).exists() and stored_asset(parent).exists()

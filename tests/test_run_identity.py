@@ -13,7 +13,6 @@ import pytest
 
 from assquack import AssquackConfig, asset
 from assquack._storage.fragment_writer import fragment_run_directory
-from assquack._storage.tables import TableReference
 from database_helpers import inspect_database
 
 run_module = importlib.import_module("assquack._run")
@@ -28,24 +27,16 @@ def run_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 
 def test_run_identity_matches_known_md5_digest(tmp_path: Path, run_clock: Mock) -> None:
-    from assquack._pipeline.resolve import ResolvedAsset
+    from dataclasses import replace
+
     from assquack._run import AssquackRun
 
     @asset("main.orders")
     def orders():
         return [{"id": 1}]
 
-    run = AssquackRun(orders._request((), {}, config=AssquackConfig(home=tmp_path)))
-    run.asset = ResolvedAsset(
-        "asset-123",
-        "orders",
-        "orders()",
-        TableReference("main", "orders"),
-        None,
-        "replace",
-        False,
-        None,
-    )
+    run = AssquackRun(orders.request((), {}, config=AssquackConfig(home=tmp_path)))
+    run.request = replace(run.request, request_id="asset-123")
     run.identify()
     # MD5 of UTF-8 "asset-123:2026-10-22T01:02:03.456789+00:00".
     assert run.id == "2b812ea6c821142e72d6945037880048"
@@ -62,6 +53,7 @@ def test_run_identity_matches_persisted_runtime_and_fragments(
         home=tmp_path / "first", attachment_name=(tmp_path / "first").name
     )
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     repeated = asyncio.run(
         orders(
             assquack_config=AssquackConfig(
@@ -69,48 +61,54 @@ def test_run_identity_matches_persisted_runtime_and_fragments(
             )
         )
     )
-    assert repeated.run_id == first.run_id
+    repeated_manifest = repeated.manifest
+    assert repeated_manifest.run_id == first_manifest.run_id
     assert (
-        first.run_id
+        first_manifest.run_id
         == hashlib.md5(
-            f"{first.asset_id}:2026-10-22T01:02:03.456789+00:00".encode()
+            f"{first_manifest.request_id}:2026-10-22T01:02:03.456789+00:00".encode()
         ).hexdigest()
     )
-    assert re.fullmatch(r"[0-9a-f]{32}", first.run_id)
+    assert re.fullmatch(r"[0-9a-f]{32}", first_manifest.run_id)
     run_clock.now.assert_called_with(UTC)
 
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT run_id, asset_id, runtime = ? FROM assquack_meta.runs",
+            "SELECT run_id, request_id, runtime = ? FROM assquack_meta.runs",
             [run_clock.now.return_value],
-        ).fetchall() == [(first.run_id, first.asset_id, True)]
+        ).fetchall() == [(first_manifest.run_id, first_manifest.request_id, True)]
         assert connection.execute("SELECT _qa_run_id FROM main.orders").fetchall() == [
-            (first.run_id,)
+            (first_manifest.run_id,)
         ]
 
     directory = fragment_run_directory(
-        config.resolved_fragment_directory, "main.orders", first.asset_id, first.run_id
+        config.resolved_fragment_directory,
+        "main.orders",
+        first_manifest.request_id,
+        first_manifest.run_id,
     )
     assert (directory / "_COMPLETE").exists()
     assert (directory / "fragment=000000.ndjson").read_text() == '{"id":1}\n'
 
     run_clock.now.return_value += timedelta(microseconds=1)
     later = asyncio.run(orders(assquack_config=config))
+    later_manifest = later.manifest
     assert (
-        later.run_id
+        later_manifest.run_id
         == hashlib.md5(
-            f"{first.asset_id}:2026-10-22T01:02:03.456790+00:00".encode()
+            f"{first_manifest.request_id}:2026-10-22T01:02:03.456790+00:00".encode()
         ).hexdigest()
     )
-    assert later.run_id != first.run_id
+    assert later_manifest.run_id != first_manifest.run_id
 
     @asset(table="main.other_orders")
     async def other_orders() -> list[dict[str, int]]:
         return [{"id": 1}]
 
     other = asyncio.run(other_orders(assquack_config=config))
-    assert other.asset_id != later.asset_id
-    assert other.run_id != later.run_id
+    other_manifest = other.manifest
+    assert other_manifest.request_id != later_manifest.request_id
+    assert other_manifest.run_id != later_manifest.run_id
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -163,14 +161,16 @@ def test_duplicate_identity_preserves_existing_run(
 
     if not failed:
         cached = asyncio.run(orders.cache_first()(assquack_config=config))
+        cached_manifest = cached.manifest
         assert cached.cached
-        assert cached.run_id == original[0][0]
+        assert cached_manifest.run_id == original[0][0]
         assert calls == 1
 
     run_clock.now.return_value += timedelta(microseconds=1)
     failed = False
     recovered = asyncio.run(orders(assquack_config=config))
-    assert recovered.run_id != original[0][0]
+    recovered_manifest = recovered.manifest
+    assert recovered_manifest.run_id != original[0][0]
     assert calls == 2
 
 
@@ -187,12 +187,16 @@ def test_existing_fragment_directory_is_never_overwritten(
 
     config = AssquackConfig(home=tmp_path)
     first = asyncio.run(orders(assquack_config=config))
+    first_manifest = first.manifest
     run_clock.now.return_value += timedelta(microseconds=1)
     orphan_id = hashlib.md5(
-        f"{first.asset_id}:2026-10-22T01:02:03.456790+00:00".encode()
+        f"{first_manifest.request_id}:2026-10-22T01:02:03.456790+00:00".encode()
     ).hexdigest()
     directory = fragment_run_directory(
-        config.resolved_fragment_directory, "main.orders", first.asset_id, orphan_id
+        config.resolved_fragment_directory,
+        "main.orders",
+        first_manifest.request_id,
+        orphan_id,
     )
     directory.mkdir(parents=True)
     fragment = directory / "fragment=000000.ndjson"
@@ -210,4 +214,4 @@ def test_existing_fragment_directory_is_never_overwritten(
         ).fetchone() == ("failed", True)
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.orders"
-        ).fetchall() == [(1, first.run_id)]
+        ).fetchall() == [(1, first_manifest.run_id)]
