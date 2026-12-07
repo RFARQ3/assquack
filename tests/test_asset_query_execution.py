@@ -5,7 +5,7 @@ import duckdb
 import pytest
 
 from assquack import AssquackConfig, asset
-from database_helpers import inspect_database
+from database_helpers import inspect_database, stored_asset
 
 
 def test_first_query_runs_bound_asset_with_override_and_native_chaining(tmp_path):
@@ -19,14 +19,13 @@ def test_first_query_runs_bound_asset_with_override_and_native_chaining(tmp_path
         return [{"id": value}]
 
     bound = source.with_arguments(target="rows", value=7)
-    rows = asyncio.run(
-        bound.query("SELECT id WHERE id = ?", [7], assquack_config=override)
-    )
+    queried_asset = asyncio.run(bound(assquack_config=override))
+    rows = asyncio.run((queried_asset).asset.query("SELECT id WHERE id = ?", [7]))
     assert isinstance(rows, duckdb.DuckDBPyRelation)
     assert duckdb.sql("SELECT id + 1 FROM rows").fetchall() == [(8,)]
     assert calls == [("rows", 7)]
     assert not original.resolved_database_path.exists()
-    assert bound.exists(assquack_config=override)
+    assert stored_asset(bound, override).exists()
 
 
 @pytest.mark.parametrize("policy", ["unlimited", "ttl", "none", "zero"])
@@ -46,9 +45,13 @@ def test_query_uses_normal_cache_policy(tmp_path, policy):
         source = source.with_options(cache_expiration=timedelta(hours=1))
     elif policy == "zero":
         source = source.with_options(cache_expiration=timedelta(0))
-    assert asyncio.run(source.query()).project("id").fetchall() == [(1,)]
+    queried_asset = asyncio.run(source())
+    assert asyncio.run((queried_asset).asset.query()).project("id").fetchall() == [(1,)]
     expected = 1 if policy in {"unlimited", "ttl"} else 2
-    assert asyncio.run(source.query()).project("id").fetchall() == [(expected,)]
+    queried_asset = asyncio.run(source())
+    assert asyncio.run((queried_asset).asset.query()).project("id").fetchall() == [
+        (expected,)
+    ]
     assert calls == expected
 
     if policy == "ttl":
@@ -57,7 +60,10 @@ def test_query_uses_normal_cache_policy(tmp_path, policy):
                 "UPDATE assquack_meta.runs SET materialized_at = "
                 "current_timestamp - INTERVAL '2 hours'"
             )
-        assert asyncio.run(source.query()).project("id").fetchall() == [(2,)]
+        queried_asset = asyncio.run(source())
+        assert asyncio.run((queried_asset).asset.query()).project("id").fetchall() == [
+            (2,)
+        ]
         assert calls == 2
 
 
@@ -73,11 +79,12 @@ def test_snapshot_query_materializes_missing_base_then_publishes(tmp_path):
 
     @asset("main.snapshot", config=config)
     async def snapshot():
-        return await base.query("SELECT id WHERE id = ?", [2])
+        queried_asset = await base()
+        return await (queried_asset).asset.query("SELECT id WHERE id = ?", [2])
 
     assert not config.resolved_database_path.exists()
     result = asyncio.run(snapshot())
-    assert asyncio.run(result.query("SELECT id")).fetchall() == [(2,)]
+    assert asyncio.run(result.asset.query("SELECT id")).fetchall() == [(2,)]
     assert calls == 1
     with inspect_database(config) as connection:
         assert connection.sql("SELECT id FROM main.base ORDER BY id").fetchall() == [
@@ -103,7 +110,8 @@ def test_source_failure_propagates_and_read_queries_do_not_extract(tmp_path):
 
     published = asyncio.run(source())
     with pytest.raises(RuntimeError, match="source failed"):
-        asyncio.run(source.query())
-    assert asyncio.run(published.query("SELECT id")).fetchall() == [(7,)]
+        queried_asset = asyncio.run(source())
+        asyncio.run((queried_asset).asset.query())
+    assert asyncio.run(published.asset.query("SELECT id")).fetchall() == [(7,)]
     assert duckdb.query("SELECT id FROM main.rows").fetchall() == [(7,)]
     assert calls == 2

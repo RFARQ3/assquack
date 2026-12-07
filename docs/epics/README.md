@@ -87,3 +87,11 @@ from the epic phase when implementors need context.
 - [Developer API](../developer-api.md): public contracts that epics implement.
 - [Storage Model](../storage-model.md): database and metadata contracts.
 - [Configuration](../configuration.md): runtime and Pydantic config contracts.
+
+## Epic 03: Fragment Retention
+
+- [01 Destination Table Fragment Retention](03-fragment-retention/01-table-scoped-retention.md): proposed table-scoped cleanup and configurable retained run counts.
+
+## Epic 04: Asset Model
+
+- [01 Definitions, Execution, Artifacts and Published Assets](04-asset-model/01-object-boundaries.md): completed second pass after the committed first refactor; result, naming, identity, caching and retention contracts, with validation and a change log.

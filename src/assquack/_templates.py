@@ -112,12 +112,12 @@ class AssetTemplateFormatter:
         accumulator: dict[str, Any],
         seen_assets: set[int],
     ) -> None:
-        from assquack._asset import AssquackAsset
+        from assquack._definition import AssquackDefinition
 
-        if not isinstance(value, AssquackAsset):
+        if not isinstance(value, AssquackDefinition):
             return
 
-        asset = cast(AssquackAsset[Any, Any], value)
+        asset = cast(AssquackDefinition[Any, Any], value)
         asset_object_id = id(asset)
         if asset_object_id in seen_assets:
             return

@@ -83,10 +83,11 @@ Assquack supplies the result's fully qualified source table. See the
 [query contract](developer-api.md#from-first-result-queries).
 
 ```python
-artifact = await orders()
-# No prior orders() call is needed: query() materializes the asset using its cache policy.
-relation = await orders.query("SELECT count(*)")
+published = await orders()
+relation = await published.asset.query("SELECT count(*)")
 cached = orders.cache_first()
+# Or resolve, reuse valid cached data, and refresh when needed:
+relation = await orders.query("SELECT count(*)")
 ```
 
 Bound arguments also resolve table templates. Each customer writes to its own
@@ -102,7 +103,8 @@ def customer_orders(customer: str):
 
 
 acme_orders = customer_orders.with_arguments(customer="acme")
-rows = await acme_orders.query("SELECT * WHERE amount > 100")
+published = await acme_orders()
+rows = await published.asset.query("SELECT * WHERE amount > 100")
 ```
 
 ## Composing queries
@@ -111,7 +113,8 @@ Both avenues below produce the same totals. Assume `orders` contains
 `order_date`, `customer_id` and `amount`. First select January's orders:
 
 ```python
-january_orders = await orders.query("""
+published = await orders()
+january_orders = await published.asset.query("""
     SELECT *
     WHERE order_date >= DATE '2026-01-01'
       AND order_date < DATE '2026-02-01'
@@ -186,9 +189,9 @@ and sizing are runtime configuration, not decorator arguments.
 from assquack import FileSystemDestination
 
 result = await orders()
-result.export("inspection/orders.csv|json")
-result.export(FileSystemDestination(base_uri="./reports", path="orders", format="csv"))
-result.export("abfss://account.dfs.core.windows.net/lake/orders.parquet")
+result.asset.export("inspection/orders.csv|json")
+result.asset.export(FileSystemDestination(base_uri="./reports", path="orders", format="csv"))
+result.asset.export("abfss://account.dfs.core.windows.net/lake/orders.parquet")
 ```
 
 Strings use automatic authentication; local paths need no credentials. Azure
@@ -230,8 +233,10 @@ def department_asset():
 
 await employee_asset()
 await department_asset()
-employees = await employee_asset.query()
-departments = await department_asset.query()
+employee_data = await employee_asset()
+department_data = await department_asset()
+employees = await employee_data.asset.query()
+departments = await department_data.asset.query()
 joined = duckdb.query(
     "SELECT e.id, d.name FROM employees e "
     "JOIN departments d ON e.department_id = d.id"

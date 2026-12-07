@@ -7,8 +7,6 @@ from typing import Protocol
 import duckdb
 
 from assquack._run import AssquackRun
-from assquack._storage.database import database_operation
-from assquack._storage.metadata import MetadataRepository
 from assquack._storage.tables import TableReference, create_schema
 
 
@@ -16,13 +14,9 @@ class PublicationStrategy(Protocol):
     def publish(
         self,
         connection: duckdb.DuckDBPyConnection,
-        metadata: MetadataRepository,
         *,
         target: TableReference,
         staging: TableReference,
-        run_id: str,
-        row_count: int,
-        duration_ms: int,
     ) -> None: ...
 
 
@@ -32,13 +26,9 @@ class ReplacePublicationStrategy:
     def publish(
         self,
         connection: duckdb.DuckDBPyConnection,
-        metadata: MetadataRepository,
         *,
         target: TableReference,
         staging: TableReference,
-        run_id: str,
-        row_count: int,
-        duration_ms: int,
     ) -> None:
         create_schema(connection, target.schema_name, target.catalog_name)
         shaped_table = staging.sql
@@ -50,12 +40,6 @@ class ReplacePublicationStrategy:
             FROM {shaped_table}
             """
         )
-        metadata.mark_run_successful(
-            run_id,
-            duration_ms=duration_ms,
-            row_count=row_count,
-        )
-        metadata.record_publication(target, run_id)
 
 
 _STRATEGIES: Mapping[str, Callable[[], PublicationStrategy]] = MappingProxyType(
@@ -74,14 +58,11 @@ def publication_strategy(mode: str) -> PublicationStrategy:
 
 def publish(run: AssquackRun) -> None:
     """Replace the table and publication metadata inside the pipeline transaction."""
-    assert run.candidate_table is not None
-    with database_operation(run.config) as connection:
-        publication_strategy(run.resolved.mode).publish(
-            connection,
-            run.repository,
-            target=run.resolved.table,
-            staging=run.candidate_table,
-            run_id=run.id,
-            row_count=run.row_count,
-            duration_ms=run.duration_ms,
-        )
+    run.storage.check_asset_name(run.request.table, run.request.asset_name)
+    run.published_row_count = run.storage.publish(
+        run.artifact,
+        run.request.table,
+        mode=run.request.mode,
+        run_id=run.id,
+        duration_ms=run.duration_ms,
+    )

@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from assquack import AssquackConfig, IngestionConfig, asset
+from assquack import AssquackConfig, IngestionConfig, RetentionPolicy, asset
 from assquack._storage.fragment_writer import NDJSONFragmentWriter
 from database_helpers import inspect_database
 
@@ -71,9 +71,11 @@ def test_native_inputs_materialize(tmp_path: Path, kind: str, empty: bool) -> No
         def source():
             return value
 
-        config = AssquackConfig(home=tmp_path)
+        config = AssquackConfig(
+            retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+        )
         result = asyncio.run(source(assquack_config=config))
-        assert result.row_count == len(ids)
+        assert result.manifest.published_row_count == len(ids)
         fragments = list(config.resolved_fragment_directory.rglob("*.ndjson"))
         assert bool(fragments) is not empty
         assert all(path.stat().st_size for path in fragments)
@@ -115,10 +117,12 @@ def test_mixed_generators_dispatch_each_item(
             return async_items() if asynchronous else items()
 
         config = AssquackConfig(
-            home=tmp_path, ingestion=IngestionConfig(fragment_target_mb=0.00001)
+            retention=RetentionPolicy(successful_fragment_runs=1),
+            home=tmp_path,
+            ingestion=IngestionConfig(fragment_target_mb=0.00001),
         )
         result = asyncio.run(source(assquack_config=config))
-        assert result.row_count == 7
+        assert result.manifest.published_row_count == 7
         with inspect_database(config) as stored:
             assert stored.sql("SELECT id FROM main.mixed ORDER BY id").fetchall() == [
                 (i,) for i in range(1, 8)
@@ -141,19 +145,25 @@ def test_nested_asset_cache_and_result_never_reexecutes(tmp_path: Path) -> None:
     def outer():
         return inner.cache_first()
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
 
     async def exercise():
         first = await outer(assquack_config=config)
         second = await outer(assquack_config=config)
-        assert first.row_count == second.row_count == 1
+        assert (
+            first.manifest.published_row_count
+            == second.manifest.published_row_count
+            == 1
+        )
 
         @asset("main.from_result")
         def from_result():
             return first
 
         copied = await from_result(assquack_config=config)
-        assert copied.row_count == 1
+        assert copied.manifest.published_row_count == 1
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=10))
     assert calls == 1
@@ -177,7 +187,9 @@ def test_nested_failure_releases_lock_and_preserves_outer_table(tmp_path: Path) 
     def outer():
         return inner
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
 
     async def exercise():
         nonlocal fail
@@ -206,7 +218,9 @@ def test_metadata_only_asset_and_result_preserve_rows(tmp_path: Path, rows) -> N
     def outer():
         return inner
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
 
     async def exercise():
         result = await outer(assquack_config=config)
@@ -218,7 +232,8 @@ def test_metadata_only_asset_and_result_preserve_rows(tmp_path: Path, rows) -> N
         return await copied(assquack_config=config)
 
     result = asyncio.run(asyncio.wait_for(exercise(), 10))
-    assert result.row_count == len(rows)
+    result_manifest = result.manifest
+    assert result.manifest.published_row_count == len(rows)
     with inspect_database(config) as stored:
         assert [
             name
@@ -229,7 +244,7 @@ def test_metadata_only_asset_and_result_preserve_rows(tmp_path: Path, rows) -> N
         if rows:
             assert stored.sql(
                 "SELECT DISTINCT _qa_run_id FROM main.copied"
-            ).fetchone() == (result.run_id,)
+            ).fetchone() == (result_manifest.run_id,)
     assert all(
         path.stat().st_size
         for path in config.resolved_fragment_directory.rglob("*.ndjson")
@@ -238,7 +253,9 @@ def test_metadata_only_asset_and_result_preserve_rows(tmp_path: Path, rows) -> N
 
 def test_same_asset_nested_run_does_not_recover_live_outer(tmp_path: Path) -> None:
     nested = False
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
 
     @asset("main.recursive")
     async def source():
@@ -253,7 +270,7 @@ def test_same_asset_nested_run_does_not_recover_live_outer(tmp_path: Path) -> No
         return source
 
     result = asyncio.run(asyncio.wait_for(source(assquack_config=config), 10))
-    assert result.row_count == 1
+    assert result.manifest.published_row_count == 1
     with inspect_database(config) as stored:
         assert stored.sql("SELECT status FROM assquack_meta.runs").fetchall() == [
             ("success",),

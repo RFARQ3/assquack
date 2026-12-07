@@ -114,6 +114,7 @@ def test_actual_formats_contents_manifests_and_cache(
         home=tmp_path, exports=FileSystemDestination(base_uri=str(tmp_path / "exports"))
     )
     result = asyncio.run(orders.cache_first()(assquack_config=config))
+    result_manifest = result.manifest
     output = Path(str(tmp_path / "exports"))
     with inspect_database(config) as db:
         parquet_rows = db.execute(
@@ -135,7 +136,7 @@ def test_actual_formats_contents_manifests_and_cache(
         {"header": True},
         {"array": False},
     ]
-    assert {r[4] for r in manifests} == {result.run_id}
+    assert {r[4] for r in manifests} == {result_manifest.run_id}
 
     json_rows = [
         json.loads(line)
@@ -147,14 +148,20 @@ def test_actual_formats_contents_manifests_and_cache(
     assert [r["text"] for r in csv_rows] == [r["text"] for r in rows]
     assert csv_rows[0]["optional"] == ""
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
-    assert cached.cached and cached.run_id == result.run_id and calls == 1
+    cached_manifest = cached.manifest
+    assert (
+        cached.cached
+        and cached_manifest.run_id == result_manifest.run_id
+        and calls == 1
+    )
 
     # A missing secondary manifest requires only that output to be retried.
     with inspect_database(config) as db:
         db.execute("DELETE FROM assquack_meta.exports WHERE format = 'json'")
     refreshed = asyncio.run(orders.cache_first()(assquack_config=config))
+    refreshed_manifest = refreshed.manifest
     assert refreshed.cached and calls == 1
-    assert refreshed.run_id == result.run_id
+    assert refreshed_manifest.run_id == result_manifest.run_id
 
 
 @pytest.mark.parametrize("failure_format", ["csv", "json"])
@@ -244,11 +251,11 @@ def test_file_uri_and_explicit_export_validation(tmp_path: Path) -> None:
 
     result = asyncio.run(orders(assquack_config=AssquackConfig(home=tmp_path)))
     path = tmp_path / "space and quote's.parquet"
-    assert result.export(path.as_uri()) == str(path)
+    assert result.asset.export(path.as_uri()) == str(path)
     assert path.read_bytes().startswith(b"PAR1")
     for invalid in ("orders.txt", "parquet|parquet"):
         with pytest.raises(ExportError):
-            result.export(invalid)
+            result.asset.export(invalid)
 
 
 def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
@@ -260,7 +267,7 @@ def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
         home=tmp_path, exports=FileSystemDestination(base_uri=str(tmp_path / "exports"))
     )
     result = asyncio.run(empty(assquack_config=config))
-    assert result.row_count == 0
+    assert result.manifest.published_row_count == 0
     output = Path(str(tmp_path / "exports"))
     assert (output / "empty.json").read_text() == ""
     with (output / "empty.csv").open(newline="") as file:

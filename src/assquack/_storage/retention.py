@@ -5,8 +5,10 @@ import re
 import stat
 from pathlib import Path
 
+from assquack._config import RetentionPolicy
 from assquack._storage.fragment_writer import fragment_run_directory
-from assquack._storage.metadata import MetadataRepository
+from assquack._storage.tables import TableReference
+from assquack._store import AssquackStore
 
 _LOGGER = logging.getLogger(__name__)
 _RUN_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})")
@@ -17,25 +19,41 @@ _FRAGMENT_FILE = re.compile(
 
 
 def prune_fragments(
-    metadata: MetadataRepository, root: Path, asset_id: str, asset_name: str
+    metadata: AssquackStore, table: TableReference, config: RetentionPolicy
 ) -> None:
     """Prune under the shared connection lock without changing a run's outcome."""
 
     try:
-        obsolete = metadata.find_obsolete_fragment_runs(asset_id)
+        obsolete = metadata.find_obsolete_fragment_runs(
+            table,
+            config.successful_fragment_runs,
+            config.failed_fragment_runs,
+        )
     except Exception:
         _LOGGER.warning(
-            "Could not select obsolete fragments for %s", asset_id, exc_info=True
+            "Could not select obsolete fragments for %s", table.sql, exc_info=True
         )
         return
 
-    for run_id in obsolete:
+    for run in obsolete:
         try:
-            _remove_run_directory(root, asset_name, asset_id, run_id)
+            _remove_run_directory(run.root, run.asset_name, run.request_id, run.run_id)
+            metadata.mark_fragments_pruned(run.run_id)
         except Exception:
             _LOGGER.warning(
-                "Could not prune fragments for run %s", run_id, exc_info=True
+                "Could not prune fragments for run %s", run.run_id, exc_info=True
             )
+
+
+def prune_staging(
+    metadata: AssquackStore, table: TableReference, config: RetentionPolicy
+) -> None:
+    try:
+        metadata.prune_staging(
+            table, config.successful_staging_runs, config.failed_staging_runs
+        )
+    except Exception:
+        _LOGGER.warning("Could not prune staging for %s", table.sql, exc_info=True)
 
 
 def _reject_redirected_path(path: Path) -> None:
@@ -49,17 +67,17 @@ def _reject_redirected_path(path: Path) -> None:
 
 
 def _remove_run_directory(
-    root: Path, asset_name: str, asset_id: str, run_id: str
+    root: Path, asset_name: str, request_id: str, run_id: str
 ) -> None:
-    if re.fullmatch(r"[0-9a-f]{64}", asset_id) is None:
-        raise ValueError(f"Unsafe fragment asset identifier: {asset_id!r}")
+    if re.fullmatch(r"[0-9a-f]{64}", request_id) is None:
+        raise ValueError(f"Unsafe fragment asset identifier: {request_id!r}")
     if _RUN_ID.fullmatch(run_id) is None:
         raise ValueError(f"Unsafe fragment run identifier: {run_id!r}")
     if ".." in root.parts:
         raise ValueError(f"Unsafe fragment root: {root}")
 
     root = root.absolute()
-    directory = fragment_run_directory(root, asset_name, asset_id, run_id)
+    directory = fragment_run_directory(root, asset_name, request_id, run_id)
     try:
         _reject_redirected_path(directory)
     except FileNotFoundError:

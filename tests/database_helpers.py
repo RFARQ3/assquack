@@ -25,3 +25,13 @@ def inspect_database(
             yield connection
         finally:
             connection.execute(f"USE {quote_identifier(previous)}")
+
+
+def stored_asset(definition, config=None):
+    """Build a table handle without executing its producer."""
+    from assquack import AssquackAsset, AssquackStore
+
+    request = definition.request((), {}, config=config)
+    return AssquackAsset(
+        AssquackStore(request.config), request.table, request.asset_name
+    )

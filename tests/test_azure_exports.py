@@ -139,7 +139,7 @@ def test_actual_export_connection_lifecycle_and_manifest(
         result = asyncio.run(orders(assquack_config=config))
         if explicit:
             assert (
-                result.export(
+                result.asset.export(
                     URI
                     if auth == "auto"
                     else FileSystemDestination(
@@ -210,7 +210,7 @@ def test_local_exports_do_not_register_azure_and_failed_refresh_preserves_file(
     with pytest.raises(ValueError, match="extraction failed"):
         asyncio.run(orders(assquack_config=config))
     assert output.read_bytes() == original
-    assert result.export(str(tmp_path / "O'Brien.parquet"))
+    assert result.asset.export(str(tmp_path / "O'Brien.parquet"))
 
 
 def test_database_setup_failure_does_not_close_default_connection(

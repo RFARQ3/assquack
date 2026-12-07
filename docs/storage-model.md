@@ -52,7 +52,8 @@ Asset use or explicit `config.attach()` creates this default without extra
 configuration. Import alone creates no disk database unless `ASSQUACK_HOME` or
 `ASSQUACK_DATABASE_PATH` is present; see [initialization](configuration.md#core-paths).
 Deployments must provide writable paths for any configured database home and
-DuckDB temp directory. Database placement is not part of the asset identity API.
+DuckDB temp directory. Database placement comes from configuration. The resolved
+database path contributes to request identity.
 
 ## Concurrency
 
@@ -66,7 +67,11 @@ including BEGIN through COMMIT or ROLLBACK. Source functions and generators run
 outside it, so awaited child assets and concurrent async captures can progress.
 Active runs are tracked by destination and run ID, preventing recovery from marking
 another live capture abandoned. Capture completion order determines publication
-order when two runs target the same table.
+order when two runs target the same table. The last successful publication replaces
+the entire table, even when the runs belong to different assets. The lock prevents
+overlapping database writes; it does not reserve a table for one asset. See
+[multiple assets writing to the same table](developer-api.md#multiple-assets-writing-to-the-same-table)
+for the effect on published data and retained fragments.
 
 ```mermaid
 flowchart LR
@@ -110,32 +115,96 @@ tables.
 
 ```mermaid
 erDiagram
-  ASSETS ||--o{ RUNS : materializes
+  REQUESTS ||--o{ RUNS : executes
   RUNS ||--o{ EXPORTS : writes
-  RUNS ||--o{ CURRENT_PUBLICATIONS : occupies
+  RUNS ||--o{ ASSETS : publishes
 ```
 
-`assquack_meta.assets` is the asset manifest. `assquack_meta.runs` records
-materialization attempts and their final status. The published asset table owns
-its schema; bootstrap does not create schema-history or observation tables.
-Existing tables and records are left untouched.
-`assquack_meta.exports` records external
-artifacts such as current-state Parquet or run snapshots. `uri` is the logical
-target, such as `mad://bronze/orders.parquet`; `resolved_uri` is the concrete
-target used by DuckDB; `destination_fingerprint` identifies the resolved
-configuration, including captured authentication inputs without storing their
-values; `role` distinguishes the default compatibility export
-from secondary legacy exports.
+`requests` stores execution identities derived from the function, defaulted
+arguments, resolved database/schema/table, asset name, operation name and mode.
+`assets` registers each dataset's stable name and current publishing run. `runs` records attempts, destination, configuration and incoming/published
+counts. `exports` records successful external writes against the publishing run.
+There is no manifest table: `AssquackStore.manifest()` assembles an
+`AssquackManifest` from these records. See [asset concepts](asset-concepts.md).
 
-These export records remain in DuckDB when an export target or its credentials
-change. They therefore need the resolved destination fingerprint as well as the
-output path to identify where an export succeeded, even with only one configured
-destination. See [why destinations need fingerprints](exports.md#why-destinations-need-fingerprints)
-for the distinction between materialization validity and export completion.
+Export records retain their logical URI, resolved URI and destination fingerprint.
+The fingerprint distinguishes exports made with different resolved settings without
+storing captured authentication inputs. See
+[export fingerprints](exports.md#why-destinations-need-fingerprints).
 
-Developer-facing docs describe the purpose of these tables. The concrete MVP
-DDL belongs to the implementor-facing
-[Local DuckDB Core epic](epics/01-mvp/01-local-duckdb-core.md#metadata-table-contracts).
+### Metadata DDL
+
+The current schema is defined in [catalog.py](../src/assquack/_storage/catalog.py).
+The following omits only the configured database qualifier:
+
+```sql
+CREATE TABLE IF NOT EXISTS assquack_meta.requests (
+    request_id VARCHAR PRIMARY KEY,
+    asset_name VARCHAR NOT NULL,
+    operation_name VARCHAR NOT NULL,
+    definition_signature VARCHAR,
+    schema_name VARCHAR NOT NULL,
+    table_name VARCHAR NOT NULL,
+    materialization_mode VARCHAR NOT NULL,
+    first_materialized_at TIMESTAMPTZ,
+    last_materialized_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS assquack_meta.runs (
+    run_id VARCHAR PRIMARY KEY,
+    request_id VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
+    operation_name VARCHAR NOT NULL,
+    status VARCHAR NOT NULL,
+    runtime TIMESTAMPTZ NOT NULL,
+    materialized_at TIMESTAMPTZ,
+    duration_ms BIGINT,
+    incoming_row_count BIGINT,
+    published_row_count BIGINT,
+    error VARCHAR,
+    fragments_owned BOOLEAN DEFAULT true,
+    fragments_pruned BOOLEAN DEFAULT false,
+    staging_pruned BOOLEAN DEFAULT false,
+    config JSON,
+    schema_name VARCHAR,
+    table_name VARCHAR,
+    export_status VARCHAR NOT NULL DEFAULT 'unstarted',
+    outcome VARCHAR NOT NULL DEFAULT 'running',
+    failed_stage VARCHAR,
+    error_type VARCHAR,
+    error_message VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS assquack_meta.exports (
+    export_id VARCHAR PRIMARY KEY,
+    run_id VARCHAR NOT NULL,
+    request_id VARCHAR NOT NULL,
+    alias VARCHAR,
+    uri VARCHAR NOT NULL,
+    resolved_uri VARCHAR NOT NULL,
+    destination_fingerprint VARCHAR NOT NULL,
+    format VARCHAR NOT NULL,
+    role VARCHAR NOT NULL,
+    row_count BIGINT,
+    byte_count BIGINT,
+    content_hash VARCHAR,
+    options_json JSON,
+    created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assquack_meta.assets (
+    schema_name VARCHAR NOT NULL,
+    table_name VARCHAR NOT NULL,
+    run_id VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
+    PRIMARY KEY (schema_name, table_name)
+);
+```
+
+`runs.fragments_pruned` records successful fragment cleanup so already-cleaned
+runs are not repeatedly selected. `runs.staging_pruned` records successful staging
+cleanup and determines artifact query expiry. Queries use only retained staging,
+even if diagnostic fragments remain. Original run metadata remains available.
 
 ### Run stages and current publications
 
@@ -152,25 +221,22 @@ failure has `failed_stage=NULL`, because no stage operation failed. Recovery of 
 hard-interrupted process records `InterruptedRun`; it can identify export from
 `export_status=running`, but earlier interrupted stages are unknown (`NULL`).
 
-`assquack_meta.current_publications` maps each physical schema/table to its current
+`assquack_meta.assets` maps each physical schema/table to its current
 run. Publish updates this row in the same transaction as table replacement and
 success metadata. Cache lookup requires that publication to belong to the requested
-asset identity. This also works for empty tables and argument variants sharing a
-table. Manual exports from an older result record the current publication actually
-read, rather than incorrectly attaching new rows to the old result's run.
+request identity. This also works for empty tables and argument variants sharing a
+table. Manual exports from an older asset handle record the current publication actually
+read, rather than attaching new rows to its original invocation.
 
 Cache-hit calls create an in-memory run but no new database row. New attempts retain
-the existing MD5 asset/runtime run ID. This refactor does not add invocation IDs to
-public results or persist schema history. Existing prerelease databases with an
+the existing MD5 request/runtime run ID. This refactor does not add invocation IDs to
+asset handles or persist schema history. Existing prerelease databases with an
 incompatible runs schema fail clearly; use a new database path. No automatic
-migration or deletion of existing data is performed. An existing database with
-the required columns may still contain the four old stage-status columns; they
-are no longer read or updated. Use a fresh database for the reduced physical
-layout rather than treating those old values as current diagnostics.
+migration or deletion of existing data is performed. The renamed tables and count columns require a fresh compatible database.
 
 ## Asset Tables
 
-`assquack_meta.assets.first_materialized_at` and `last_materialized_at` are
+`assquack_meta.requests.first_materialized_at` and `last_materialized_at` are
 nullable `TIMESTAMPTZ` publication dates. Both remain null until the first
 successful publication. The first date stays fixed; the last advances on each
 successful publication, using the same timestamp as `runs.materialized_at`.
@@ -178,21 +244,16 @@ Registration, cache hits, and failed attempts do not advance either date.
 Run attempts and their status belong in `assquack_meta.runs`. An export failure
 after publication does not undo the table or its publication dates.
 
-Each asset gets a stable `asset_id` derived from the function identity, resolved
-asset name, and bound arguments. The public asset name uses explicit `name=`
-when supplied; otherwise it resolves the declared table template.
-Resolved export destinations, credentials, export base URIs, and database paths
-must not change the canonical identity. Assquack uses that identity to
-derive or validate:
+Each request's `request_id` includes the function identity, bound arguments,
+resolved database path, schema and table, asset name, operation name and write
+mode. Explicit `name=` overrides the table-derived asset name.
 
-- the metadata row in `assquack_meta.assets`;
-- a sanitized schema name;
-- a sanitized table name;
-- the current durable asset table;
-- staging table names for each run;
-- export records and cache state.
+Retention settings, memory limits, cache expiration, export destinations and
+credentials do not contribute to request identity. It is used for cache checks
+and run history; the maintained asset itself is identified by database, schema
+and table.
 
-The current table is the user-facing table queried by `AssquackResult.query()`
+The current table is the user-facing table queried by `AssquackAsset.query()`
 and exported to Parquet when exports are enabled. For MVP `replace` mode,
 materialization builds staging tables first, then swaps or replaces the current
 table inside a DuckDB transaction.
@@ -209,11 +270,12 @@ Near-term modes can reuse the same table model:
 Every fresh materialization writes JSON-shaped source rows to:
 
 ```text
-<fragment-directory>/asset=<asset-name>/asset_id=<asset-id>/run_id=<run-id>/fragment=<number>.ndjson
+<fragment-directory>/asset=<definition-name>/asset_id=<request-id>/run_id=<run-id>/fragment=<number>.ndjson
 ```
 
 The fragment directory defaults beside the database. Hive-style path components
-group argument-derived asset IDs under each asset name and identify each run.
+group request hashes under each definition name and identify each run. The
+physical `asset_id=` segment keeps its existing spelling; no files are relocated.
 Existing fragment directories are left untouched; new captures use this layout.
 It is local ingestion storage and never resolves through the asset export alias
 or `mad://` adapter. Fragments are completed through atomic rename before
@@ -226,9 +288,28 @@ after the candidate is ready to commit.
 
 Inferred types are preserved, including `JSON` for heterogeneous columns.
 Future explicit `VARIANT` payload retention is separate from this inference policy.
-The target fragment retention policy keeps the latest successful run and the latest three
-failed runs per asset. Candidate tables are dropped after successful
-publication.
+Retention defaults to one successful and three failed staging tables, and zero
+successful and three failed fragment sets per destination table, shared across
+request identities. All four counts are [configurable](configuration.md#fragment-retention). Each run
+records `schema_name`, `table_name` and a nested `config` JSON snapshot in
+`assquack_meta.runs`. Cleanup reads the original fragment directory from
+`config.ingestion.fragment_directory`. Changing an asset's configuration does not
+redirect cleanup of its earlier runs. Run-specific staging follows its own retention allowance.
+
+The snapshot stores the selected configuration when the run starts. Home, database,
+fragment and temporary storage paths are saved as absolute paths, including their
+resolved defaults. Other fields retain their configured values. Ordinary model
+serialization excludes private export runtime state. New configuration fields can
+be saved inside this JSON without adding database columns.
+
+Schema and table remain separate fields because they identify the destination
+resolved from the asset declaration, not a configuration setting. Keeping them on
+each run preserves its destination if the same asset later writes to another table.
+
+Earlier runs recorded with this schema are included in cleanup. Older pre-release
+databases lacking these fields fail the existing metadata compatibility check:
+use a fresh database path. No migration or deletion of the old database occurs.
+See [cleanup rules](materialization-lifecycle.md#fragment-retention-and-interrupted-runs).
 
 ## Reserved Metadata Columns
 

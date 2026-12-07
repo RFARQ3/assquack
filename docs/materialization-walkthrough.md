@@ -100,7 +100,8 @@ async def product_catalogue():
     export="silver/order_totals.csv|json",
 )
 async def order_totals():
-    return await orders.query("""
+    published_orders = await orders()
+    return await published_orders.asset.query("""
         SELECT customer_id, sum(amount) AS total
         GROUP BY customer_id
     """)  # DuckDBPyRelation.
@@ -123,7 +124,7 @@ async def materialize_sales_assets():
 ```
 
 These definitions produce six assets covering five input types. `orders` runs
-through `order_totals` calling `orders.query()`; it needs no separate flow call.
+through `order_totals` executing `orders()` and querying the returned asset; it needs no separate flow call.
 
 ## 3. Import initializes the database; decorators define the assets
 
@@ -137,7 +138,7 @@ loads the settings and calls `.attach()`.
 the default database. [catalog.py](../src/assquack/_storage/catalog.py) initializes
 the `assquack_meta` schema and metadata tables.
 
-The decorators create `AssquackAsset` definitions. `.with_arguments(...)` creates
+The decorators create `AssquackDefinition` definitions. `.with_arguments(...)` creates
 bound definitions at module level. Both steps format table, name and export
 templates using available arguments and function defaults, preserving unresolved
 placeholders. Binding `endpoint="orders"` already exposes `bronze.orders` and
@@ -147,7 +148,7 @@ fetches API data.
 ## 4. Calling an asset creates an AssquackRequest
 
 Prefect executes the flow, which calls the globally defined assets.
-[`AssquackAsset.__call__()`](../src/assquack/_asset.py) binds the arguments and
+[`AssquackDefinition.__call__()`](../src/assquack/_definition.py) binds the arguments and
 options in an [`AssquackRequest`](../src/assquack/_request.py) when execution starts.
 `_request()` combines bound and supplied arguments and applies defaults. Argument
 values are passed by reference, including when the producer mutates them. Resolve
@@ -226,10 +227,10 @@ table in `assquack_stage`, preserving DuckDB's inferred column types and adding
 `sales.bronze.orders` from the staging table and updates successful publication
 metadata in one transaction. Failure rolls back that transaction.
 
-At pipeline exit, after exports succeed or any stage fails, cleanup drops staging
-and [retention.py](../src/assquack/_storage/retention.py) prunes older diagnostic
-fragments according to its retention rules. Selected fragments remain available
-for diagnosis.
+At pipeline exit, after exports succeed or any stage fails,
+[retention.py](../src/assquack/_storage/retention.py) applies independent staging
+and fragment allowances. Defaults retain one successful staging table and no
+successful fragments, plus up to three failed runs in each representation.
 
 ## 9. Assquack exports the published table to Azure Data Lake
 
@@ -250,12 +251,12 @@ Under the configured Azure export base, the assets produce:
 `FileSystemDestination`. Azure preparation and authentication configure DuckDB
 access through the pod's workload identity. `DuckDBFileWriter` exports each format
 from the published table, and each successful output is recorded in
-`assquack_meta.exports`. Automatic exports and `result.export(destination)` share
+`assquack_meta.exports`. Automatic exports and `result.asset.export(destination)` share
 this write operation.
 
 ## 10. The derived asset completes and the flow returns
 
-For `order_totals`, its call to `orders.query()` first completes the orders
+For `order_totals`, its call to `orders()` first completes the orders
 materialization/cache path above. The result query supplies
 `FROM "sales"."bronze"."orders"` before the aggregation SQL and returns a native
 lazy `DuckDBPyRelation`. No caller-supplied SQL is parsed or rewritten.
@@ -266,8 +267,8 @@ publication and export steps produce `sales.silver.order_totals` and its CSV/JSO
 outputs. The other flow branches follow their respective input paths concurrently;
 synchronous database operations are protected by the shared connection lock.
 
-Each successful asset call returns an `AssquackResult` with its table reference
-and run information. The flow waits for all its calls and raises collected errors
+Each successful call returns an `AssquackResult` containing the live asset,
+fixed publication manifest, run identity and call information. The flow waits for all its calls and raises collected errors
 to Prefect. An export failure propagates, but does not undo the already-committed
 DuckDB publication. The database remains on mounted storage; reuse by a later pod
 depends on that mount's persistence.

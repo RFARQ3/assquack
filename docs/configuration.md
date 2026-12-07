@@ -62,7 +62,7 @@ be validated by Pydantic before Assquack uses it.
 
 Use `@asset("sales.orders", config=config)` to attach a project config, or
 `orders.with_options(config=other_config)` for an independent asset copy.
-Execution, asset queries and existence checks select the explicit
+Definition execution selects the explicit
 `assquack_config` call override, then the attached config, then ordinary
 `AssquackConfig()` defaults. Objects are selected whole, not merged or deep-copied.
 Selection happens when execution starts. Change shared configuration before
@@ -91,7 +91,7 @@ No `.env` file is read.
 import assquack
 import duckdb
 
-rows = duckdb.query("SELECT count(*) FROM assquack_meta.assets")
+rows = duckdb.query("SELECT count(*) FROM assquack_meta.requests")
 ```
 
 `ASSQUACK_HOME` is the base local directory for Assquack runtime state. When it
@@ -186,6 +186,52 @@ result = await orders(assquack_config=config)
 Environment overrides are
 `ASSQUACK_INGESTION__FRAGMENT_DIRECTORY` and
 `ASSQUACK_INGESTION__FRAGMENT_TARGET_MB`.
+
+### Fragment Retention
+
+`AssquackConfig.retention` contains a dedicated `RetentionPolicy` for both raw
+fragments and typed staging tables. Counts apply across requests writing to the
+same database, schema and table.
+
+| RetentionPolicy field | Environment variable | Default |
+| --- | --- | ---: |
+| `successful_staging_runs` | `ASSQUACK_RETENTION__SUCCESSFUL_STAGING_RUNS` | 1 |
+| `failed_staging_runs` | `ASSQUACK_RETENTION__FAILED_STAGING_RUNS` | 3 |
+| `successful_fragment_runs` | `ASSQUACK_RETENTION__SUCCESSFUL_FRAGMENT_RUNS` | 0 |
+| `failed_fragment_runs` | `ASSQUACK_RETENTION__FAILED_FRAGMENT_RUNS` | 3 |
+
+```python
+from assquack import AssquackConfig, RetentionPolicy
+
+config = AssquackConfig(retention=RetentionPolicy(
+    successful_staging_runs=1,
+    failed_staging_runs=3,
+    successful_fragment_runs=0,
+    failed_fragment_runs=3,
+))
+```
+
+Use nonnegative whole numbers. Zero removes that category's data after completion;
+counts refer to runs, not individual files or bytes. Failed staging tables can
+only be retained if created. These settings replace the former fragment-retention
+fields under `ingestion`; fragment directory and size settings remain there.
+
+Cleanup uses the invoking configuration. Definitions writing to the same table
+should use the same retention policy. Active runs and caller-owned files remain
+protected. There is no background cleanup or disk-size cap. Retention does not
+remove the maintained table, metadata or exports. See the
+[lifecycle rules](materialization-lifecycle.md#fragment-retention-and-interrupted-runs).
+
+Each new run saves its selected configuration as nested JSON in
+`assquack_meta.runs.config`. Home, database, fragment and temporary storage paths
+are saved as absolute paths after applying defaults. Cleanup reads that run's
+saved fragment directory, without reloading current settings. Other values, such
+as a relative export URI, remain as configured; this is not a snapshot of DuckDB's
+live settings or resolved export credentials. Private export runtime state is not
+serialized. Cache hits reuse an existing publication and do not create a new
+configuration snapshot.
+
+
 
 ## Replacement Schema
 
@@ -325,7 +371,7 @@ variables are not interpreted. There are no `enabled`, `default_format`,
 `snapshot_runs`, `options`, writer or adapter selectors. Unknown destination
 fields fail validation. Snapshots and custom COPY options remain unsupported.
 
-`result.export(destination)` explicitly exports even with `exports=None`.
+`result.asset.export(destination)` explicitly exports even with `exports=None`.
 It uses the supplied string or destination object independently of automatic
 export configuration. Strings use `auth="auto"` and resolve relative to
 `<home>/exports`. Filesystem objects provide `base_uri`, `auth`, and optional

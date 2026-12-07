@@ -20,7 +20,9 @@ def test_disabled_exports_allow_cache_and_manual_export(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM assquack_meta.exports").fetchone() == (
             0,
         )
-    assert result.export("parquet") == str(tmp_path / "exports/main.groups.parquet")
+    assert result.asset.export("parquet") == str(
+        tmp_path / "exports/main.groups.parquet"
+    )
 
 
 def test_changed_destination_exports_cached_table_in_all_formats(
@@ -39,14 +41,16 @@ def test_changed_destination_exports_cached_table_in_all_formats(
         exports=FileSystemDestination(base_uri=str(tmp_path / "a")),
     )
     result = asyncio.run(orders.cache_first()(assquack_config=config))
+    result_manifest = result.manifest
     assert calls == 1
-    original_run_id = result.run_id
-    original_asset_id = result.asset_id
+    original_run_id = result_manifest.run_id
+    original_request_id = result_manifest.request_id
     config.exports = FileSystemDestination(base_uri=str(tmp_path / "b"))
     result = asyncio.run(orders.cache_first()(assquack_config=config))
+    result_manifest = result.manifest
     assert result.cached and calls == 1
-    assert result.run_id == original_run_id
-    assert result.asset_id == original_asset_id
+    assert result_manifest.run_id == original_run_id
+    assert result_manifest.request_id == original_request_id
     for folder in ("a", "b"):
         for suffix in ("parquet", "csv", "json"):
             assert (tmp_path / folder / f"orders.{suffix}").exists()
@@ -60,12 +64,15 @@ def test_changed_destination_exports_cached_table_in_all_formats(
             [str(tmp_path / "b/orders.csv")],
         )
     result = asyncio.run(orders.cache_first()(assquack_config=config))
+    result_manifest = result.manifest
     assert result.cached and calls == 1
     with inspect_database(config) as db:
         assert db.execute("SELECT count(*) FROM assquack_meta.exports").fetchone() == (
             6,
         )
-    assert result.export("manual.parquet") == str(tmp_path / "exports/manual.parquet")
+    assert result.asset.export("manual.parquet") == str(
+        tmp_path / "exports/manual.parquet"
+    )
     assert not (tmp_path / "a/manual.parquet").exists()
     assert not (tmp_path / "b/manual.parquet").exists()
 

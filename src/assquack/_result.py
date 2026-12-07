@@ -1,52 +1,24 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
-from typing import Any
+from dataclasses import dataclass
 
-import duckdb
-
-from assquack._config import AssquackConfig
-from assquack._exports.destinations import ExportDestination
-from assquack._exports.operations import export_result
-from assquack._query import execute_query, query_dataframe
-from assquack._storage.cache import asset_exists
-from assquack._storage.database import database_catalog, database_operation
-from assquack._storage.metadata import MetadataRepository
-from assquack._storage.tables import TableReference
+from assquack._artifact import AssquackArtifact
+from assquack._asset import AssquackAsset
+from assquack._manifest import AssquackManifest
 
 
 @dataclass(frozen=True, slots=True)
 class AssquackResult:
-    """Reference to a successfully published DuckDB asset table."""
+    """One call's publication snapshot alongside its maintained dataset."""
 
-    config: AssquackConfig
-    asset_id: str
-    asset_name: str
-    run_id: str
-    table: TableReference
-    row_count: int
-    cached: bool = False
+    asset: AssquackAsset
+    manifest: AssquackManifest
+    incoming_artifact: AssquackArtifact
 
-    async def query(
-        self,
-        sql: str | None = None,
-        params: Sequence[object] | Mapping[str, object] | None = None,
-    ) -> duckdb.DuckDBPyRelation:
-        return execute_query(self.config, self.table, sql, params)
+    @property
+    def cached(self) -> bool:
+        return self.incoming_artifact.cached
 
-    def to_df(self) -> Any:
-        return query_dataframe(self.config, self.table)
-
-    def exists(self) -> bool:
-        with database_operation(self.config) as connection:
-            return asset_exists(
-                connection,
-                MetadataRepository(connection, database_catalog(self.config)),
-                asset_id=self.asset_id,
-                table=replace(self.table, catalog_name=database_catalog(self.config)),
-            )
-
-    def export(self, destination: str | ExportDestination) -> str | list[str]:
-        """Export the current table to a path or destination-owned target."""
-        return export_result(self, destination)
+    @property
+    def run_id(self) -> str:
+        return self.manifest.run_id

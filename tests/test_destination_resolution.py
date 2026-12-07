@@ -93,7 +93,7 @@ def test_resolution_context_releases_on_failure_and_success(tmp_path):
     assert destination._resolved is None
 
 
-def test_fingerprint_cache_matching_preserves_asset_identity(
+def test_fingerprint_cache_matching_preserves_request_identity(
     tmp_path, monkeypatch, environment
 ):
     destination = sas_destination()
@@ -113,12 +113,14 @@ def test_fingerprint_cache_matching_preserves_asset_identity(
         return [{"id": 1}]
 
     first = asyncio.run(orders.cache_first()(assquack_config=config))
+    first_manifest = first.manifest
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
     environment["AZURE_STORAGE_SAS_TOKEN"] = "sig=synthetic-rotated"
     changed = asyncio.run(orders.cache_first()(assquack_config=config))
+    changed_manifest = changed.manifest
     assert cached.cached and changed.cached
-    assert first.run_id == changed.run_id
-    assert first.asset_id == changed.asset_id
+    assert first_manifest.run_id == changed_manifest.run_id
+    assert first_manifest.request_id == changed_manifest.request_id
     assert len(extractions) == 1
     assert all(item._resolved is None for item in captured)
     assert destination._resolved is None

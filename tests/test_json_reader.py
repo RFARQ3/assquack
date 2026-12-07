@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from assquack import AssquackConfig, asset
+from assquack import AssquackConfig, RetentionPolicy, asset
 from assquack._storage import json_reader
 from assquack._storage.json_reader import (
     DEFAULT_MAXIMUM_OBJECT_SIZE,
@@ -115,9 +115,11 @@ def test_large_record_materializes_with_one_scan_and_extraction(
         extractions += 1
         return [{"value": "雪" * (24 * 1024 * 1024), "asset": "source"}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     result = asyncio.run(source(assquack_config=config))
-    assert result.row_count == 1
+    assert result.manifest.published_row_count == 1
     assert extractions == 1
     assert len(scans) == 1
     with inspect_database(config) as connection:

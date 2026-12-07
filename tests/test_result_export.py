@@ -26,6 +26,7 @@ def materialized_result(tmp_path):
 @pytest.mark.parametrize("as_object", [False, True])
 def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object):
     result = materialized_result(tmp_path)
+    result_manifest = result.manifest
     destination = (
         FileSystemDestination(
             base_uri=str(tmp_path / "reports"), path="orders", format=format_name
@@ -33,7 +34,7 @@ def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object
         if as_object
         else f"reports/orders.{format_name}"
     )
-    uri = result.export(destination)
+    uri = result.asset.export(destination)
     output = (
         tmp_path
         / ("reports" if as_object else "exports/reports")
@@ -52,10 +53,10 @@ def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object
             assert db.execute("SELECT id FROM read_parquet(?)", [uri]).fetchall() == [
                 (1,)
             ]
-    with inspect_database(result.config) as db:
+    with inspect_database(result.asset.store.config) as db:
         assert db.execute(
             "SELECT run_id, row_count, format, resolved_uri FROM assquack_meta.exports"
-        ).fetchall() == [(result.run_id, 1, format_name, str(output))]
+        ).fetchall() == [(result_manifest.run_id, 1, format_name, str(output))]
 
 
 @pytest.mark.parametrize(
@@ -73,7 +74,7 @@ def test_destination_owned_defaults(tmp_path, path, format_name, filename):
     destination = FileSystemDestination(
         base_uri=str(tmp_path), path=path, format=format_name
     )
-    assert result.export(destination) == str(tmp_path / filename)
+    assert result.asset.export(destination) == str(tmp_path / filename)
     assert destination._resolved is None
 
 
@@ -83,10 +84,10 @@ def test_destination_owned_defaults(tmp_path, path, format_name, filename):
 def test_conflicting_manual_targets_fail_without_manifest(tmp_path, path, format_name):
     result = materialized_result(tmp_path)
     with pytest.raises(ExportError):
-        result.export(
+        result.asset.export(
             FileSystemDestination(base_uri=str(tmp_path), path=path, format=format_name)
         )
-    with inspect_database(result.config) as db:
+    with inspect_database(result.asset.store.config) as db:
         assert db.execute("SELECT count(*) FROM assquack_meta.exports").fetchone() == (
             0,
         )
@@ -130,16 +131,16 @@ def test_manual_partial_failure_preserves_success_and_releases_state(
     monkeypatch.setattr(FileSystemDestination, "export", capture)
     monkeypatch.setattr(DuckDBFileWriter, "write", fail_csv)
     with pytest.raises(ValueError, match="synthetic CSV"):
-        result.export(destination)
+        result.asset.export(destination)
     assert attempts == ["parquet", "csv"]
     assert all(state._resolved is None for state in states)
-    with inspect_database(result.config) as db:
+    with inspect_database(result.asset.store.config) as db:
         assert db.execute("SELECT format FROM assquack_meta.exports").fetchall() == [
             ("parquet",)
         ]
         assert db.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
     monkeypatch.setattr(DuckDBFileWriter, "write", original)
-    assert result.export(destination) == [
+    assert result.asset.export(destination) == [
         str(tmp_path / f"orders.{fmt}") for fmt in ("parquet", "csv", "json")
     ]
 
@@ -153,6 +154,6 @@ def test_disabled_automatic_export_does_not_resolve_manual_defaults(tmp_path):
     result = asyncio.run(
         orders(assquack_config=AssquackConfig(home=tmp_path, exports=destination))
     )
-    assert result.row_count == 1
+    assert result.manifest.published_row_count == 1
     with pytest.raises(ExportError):
-        result.export(destination)
+        result.asset.export(destination)

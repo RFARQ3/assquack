@@ -9,18 +9,15 @@ from datetime import UTC, datetime
 from time import perf_counter
 from typing import TYPE_CHECKING, Literal
 
+from assquack._artifact import AssquackArtifact
 from assquack._config import AssquackConfig
+from assquack._manifest import AssquackManifest
 from assquack._request import AssquackRequest
-from assquack._storage.database import database_operation
-from assquack._storage.fragment_writer import FragmentFile
-from assquack._storage.metadata import MetadataRepository
-from assquack._storage.records import PublicationRecord
-from assquack._storage.tables import TableReference
+from assquack._store import AssquackStore
 
 if TYPE_CHECKING:
     from assquack._exports.destinations import ExportDestination
     from assquack._exports.models import ExportTarget
-    from assquack._pipeline.resolve import ResolvedAsset
 
 StageName = Literal["resolve", "materialize", "stage", "publish", "export"]
 StageStatus = Literal["unstarted", "running", "success", "failed", "skipped"]
@@ -41,14 +38,12 @@ class AssquackRun:
     runtime: datetime = field(default_factory=lambda: datetime.now(UTC))
     started: float = field(default_factory=perf_counter)
     run_id: str | None = None
-    asset: ResolvedAsset | None = None
-    metadata: MetadataRepository | None = None
+    store: AssquackStore | None = None
     catalog: str | None = None
     persisted: bool = False
-    cached: PublicationRecord | None = None
-    candidate_table: TableReference | None = None
-    fragments: list[FragmentFile] = field(default_factory=list[FragmentFile])
-    row_count: int = 0
+    cached: AssquackManifest | None = None
+    artifact: AssquackArtifact = field(default_factory=AssquackArtifact)
+    published_row_count: int | None = None
     export_targets: tuple[tuple[ExportDestination, ExportTarget], ...] = ()
     export_status: StageStatus = "unstarted"
     outcome: Literal["running", "success", "failed"] = "running"
@@ -61,14 +56,13 @@ class AssquackRun:
         return self.request.config
 
     @property
-    def resolved(self) -> ResolvedAsset:
-        assert self.asset is not None
-        return self.asset
+    def storage(self) -> AssquackStore:
+        assert self.store is not None
+        return self.store
 
     @property
-    def repository(self) -> MetadataRepository:
-        assert self.metadata is not None
-        return self.metadata
+    def incoming_row_count(self) -> int | None:
+        return self.artifact.row_count
 
     @property
     def id(self) -> str:
@@ -81,22 +75,22 @@ class AssquackRun:
 
     def identify(self) -> None:
         self.run_id = hashlib.md5(
-            f"{self.resolved.asset_id}:{self.runtime.isoformat()}".encode()
+            f"{self.request.request_id}:{self.runtime.isoformat()}".encode()
         ).hexdigest()
 
     def save_state(self) -> None:
         """Save progress only after this call has created its own metadata row."""
         if self.persisted:
-            with database_operation(self.config):
-                self.repository.save_run_state(self)
+            with self.storage.connection():
+                self.storage.save_run_state(self)
 
     def log(self, message: str, *args: object) -> None:
         """Keep invocation identifiers visible with ordinary application formatters."""
         _LOGGER.info(
-            message + " [asset=%s table=%s run=%s]",
+            message + " [request=%s table=%s run=%s]",
             *args,
-            self.asset.asset_id if self.asset else "unresolved",
-            self.asset.table.sql if self.asset else "unresolved",
+            self.request.request_id,
+            self.request.table.sql,
             self.run_id or "unresolved",
         )
 
@@ -126,22 +120,20 @@ class AssquackRun:
             f"for run {self.run_id or '(not yet identified)'}"
         )
         _LOGGER.error(
-            "%s failed after %d ms [asset=%s table=%s run=%s error_type=%s]",
+            "%s failed after %d ms [request=%s table=%s run=%s error_type=%s]",
             stage or "Final state save",
             self.duration_ms,
-            self.asset.asset_id if self.asset else "unresolved",
-            self.asset.table.sql if self.asset else "unresolved",
+            self.request.request_id,
+            self.request.table.sql,
             self.run_id or "unresolved",
             self.error_type,
             exc_info=True,
         )
         try:
             if self.persisted:
-                with database_operation(self.config):
-                    self.repository.mark_run_failed(
-                        self.id, str(error), self.duration_ms
-                    )
-                    self.repository.save_run_state(self)
+                with self.storage.connection():
+                    self.storage.mark_run_failed(self.id, str(error), self.duration_ms)
+                    self.storage.save_run_state(self)
         except Exception:
             _LOGGER.warning(
                 "Could not record failure for run %s", self.run_id, exc_info=True

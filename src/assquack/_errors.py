@@ -5,6 +5,14 @@ class AssquackError(Exception):
     """Base exception for prototype runtime failures."""
 
 
+class ArtifactExpiredError(AssquackError):
+    """The incoming data was removed by retention cleanup."""
+
+
+class AssetNameConflictError(AssquackError):
+    """A destination is registered with a different dataset name."""
+
+
 class ConfigurationError(AssquackError):
     """Raised when runtime configuration cannot be used."""
 

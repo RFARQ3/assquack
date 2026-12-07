@@ -5,6 +5,8 @@ the architecture into focused zones so each topic has one owner.
 
 ## Architecture
 
+- [Asset concepts](asset-concepts.md): definitions, requests, incoming artifacts and maintained datasets.
+
 - [Overview](overview.md): what Assquack is, what it is not, and the design
   philosophy.
 - [Developer API](developer-api.md): the public Python contract for assets,
@@ -74,6 +76,16 @@ the topic links that match the work in front of you.
   and limitations; no production normalization decision.
 
 ## Implementation Tracking
+
+- [Potential defects](potential-defects/README.md): deferred concerns awaiting
+  investigation or a product decision, separate from committed implementation scope.
+
+- [Asset model branch feedback](reviews/2026-12-03-asset-model-feedback.md): author's
+  functional review decisions for `refactor/asset-model` against its parent.
+
+- [Asset model refactor scope](epics/04-asset-model/01-object-boundaries.md): implemented contracts for results, asset/operation names, identity, caching and retention; includes both refactor passes and validation.
+
+- [Destination table fragment retention](epics/03-fragment-retention/01-table-scoped-retention.md): proposed retention across identities, configurable success/failure counts and cleanup safeguards.
 
 - [MVP simplification decisions](reviews/2026-11-09-mvp-scope-options.md):
   completed reductions, retained features and the stage-tracking discussion for Maitland.

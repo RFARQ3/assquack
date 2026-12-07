@@ -65,6 +65,23 @@ class IngestionConfig(_ProcessSettings):
     )
 
 
+class RetentionPolicy(_ProcessSettings):
+    """Completed run allowances shared by each destination table."""
+
+    successful_staging_runs: int = Field(
+        default=1, ge=0, validation_alias="ASSQUACK_RETENTION__SUCCESSFUL_STAGING_RUNS"
+    )
+    failed_staging_runs: int = Field(
+        default=3, ge=0, validation_alias="ASSQUACK_RETENTION__FAILED_STAGING_RUNS"
+    )
+    successful_fragment_runs: int = Field(
+        default=0, ge=0, validation_alias="ASSQUACK_RETENTION__SUCCESSFUL_FRAGMENT_RUNS"
+    )
+    failed_fragment_runs: int = Field(
+        default=3, ge=0, validation_alias="ASSQUACK_RETENTION__FAILED_FRAGMENT_RUNS"
+    )
+
+
 class SchemaConfig(_ProcessSettings):
     """Select the schema policy used by replace materialization."""
 
@@ -92,6 +109,7 @@ class AssquackConfig(_ProcessSettings):
     )
     duckdb: DuckDBConfig = Field(default_factory=DuckDBConfig)
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
+    retention: RetentionPolicy = Field(default_factory=RetentionPolicy)
     schema_settings: SchemaConfig = Field(default_factory=SchemaConfig, alias="schema")
     exports: str | SerializeAsAny[FileSystemDestination | ExportDestination] | None = (
         Field(default=None, validation_alias="ASSQUACK_EXPORTS")

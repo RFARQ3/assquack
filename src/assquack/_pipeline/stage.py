@@ -3,10 +3,9 @@ from __future__ import annotations
 import duckdb
 
 from assquack._run import AssquackRun
-from assquack._storage.database import database_operation
 from assquack._storage.fragment_writer import FragmentFile
 from assquack._storage.json_reader import JsonReadRecovery, read_json_sql
-from assquack._storage.schemas import ProjectionSpec, replace_schema_strategy
+from assquack._storage.schemas import ProjectionSpec
 from assquack._storage.sql import quote_identifier
 from assquack._storage.tables import TableReference
 
@@ -69,17 +68,4 @@ def drop_shaped_staging(
 
 def stage(run: AssquackRun) -> None:
     """Infer this run's columns and load its fragments into a candidate table."""
-    assert run.candidate_table is not None
-    reader = JsonReadRecovery()
-    with database_operation(run.config) as connection:
-        projections = replace_schema_strategy(
-            run.config.schema, connection, lambda: run.fragments, reader
-        ).resolve()
-        create_shaped_staging(
-            connection,
-            run.candidate_table,
-            run.fragments,
-            projections,
-            run.id,
-            reader,
-        )
+    run.storage.stage(run.artifact, run.id)
