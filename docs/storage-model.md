@@ -52,7 +52,8 @@ Asset use or explicit `config.attach()` creates this default without extra
 configuration. Import alone creates no disk database unless `ASSQUACK_HOME` or
 `ASSQUACK_DATABASE_PATH` is present; see [initialization](configuration.md#core-paths).
 Deployments must provide writable paths for any configured database home and
-DuckDB temp directory. Database placement is not part of the request identity API.
+DuckDB temp directory. Database placement comes from configuration. The resolved
+database path contributes to request identity.
 
 ## Concurrency
 
@@ -243,11 +244,14 @@ Registration, cache hits, and failed attempts do not advance either date.
 Run attempts and their status belong in `assquack_meta.runs`. An export failure
 after publication does not undo the table or its publication dates.
 
-Each request gets a stable `request_id` from the function identity, resolved
-definition name and bound arguments. Explicit `name=` overrides the default
-resolved table template. Configuration, export destinations and credentials do
-not change this request identity. It is used for cache checks and run history;
-the maintained asset itself is identified by database, schema and table.
+Each request's `request_id` includes the function identity, bound arguments,
+resolved database path, schema and table, asset name, operation name and write
+mode. Explicit `name=` overrides the table-derived asset name.
+
+Retention settings, memory limits, cache expiration, export destinations and
+credentials do not contribute to request identity. It is used for cache checks
+and run history; the maintained asset itself is identified by database, schema
+and table.
 
 The current table is the user-facing table queried by `AssquackAsset.query()`
 and exported to Parquet when exports are enabled. For MVP `replace` mode,

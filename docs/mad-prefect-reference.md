@@ -200,8 +200,7 @@ from assquack import asset
 async def orders():
     yield [{"id": 1, "status": "open"}]
 
-published_orders = await orders.cache_first()
-result = await published_orders.query("SELECT *")
+result = await orders.cache_first().query()
 ```
 
 The runtime captures rows in local NDJSON fragments, infers a typed staging
