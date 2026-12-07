@@ -40,7 +40,7 @@ def test_old_result_export_records_the_current_publication(tmp_path):
     current = asyncio.run(rows(3, assquack_config=config))
     current_manifest = current.manifest
     output = str(tmp_path / "current.parquet")
-    old.export(output)
+    old.asset.export(output)
 
     with inspect_database(config) as connection:
         assert connection.execute(

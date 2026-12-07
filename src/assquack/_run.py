@@ -62,7 +62,7 @@ class AssquackRun:
 
     @property
     def incoming_row_count(self) -> int | None:
-        return self.artifact.incoming_row_count
+        return self.artifact.row_count
 
     @property
     def id(self) -> str:

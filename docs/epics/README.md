@@ -94,4 +94,4 @@ from the epic phase when implementors need context.
 
 ## Epic 04: Asset Model
 
-- [01 Definitions, Execution, Artifacts and Published Assets](04-asset-model/01-object-boundaries.md): refactor scope for review, including object responsibilities, API changes and metadata mapping.
+- [01 Definitions, Execution, Artifacts and Published Assets](04-asset-model/01-object-boundaries.md): completed second pass after the committed first refactor; result, naming, identity, caching and retention contracts, with validation and a change log.

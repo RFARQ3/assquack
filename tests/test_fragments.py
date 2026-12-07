@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from assquack import AssquackConfig, IngestionConfig, asset
+from assquack import AssquackConfig, IngestionConfig, RetentionPolicy, asset
 from assquack._storage.fragment_writer import (
     NDJSONFragmentWriter,
     fragment_run_directory,
@@ -29,6 +29,7 @@ def test_materialization_uses_bounded_local_ndjson_fragments(
         ]
 
     config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_target_mb=0.000035),
     )
@@ -95,7 +96,9 @@ def test_publication_preserves_inferred_json_and_native_values(tmp_path: Path) -
             {"id": 2, "value": "plain", "items": [2, 3], "active": False},
         ]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     asyncio.run(values(assquack_config=config))
 
     with inspect_database(config) as connection:
@@ -130,7 +133,9 @@ def test_empty_run_has_only_metadata_columns(
     async def refreshable() -> list[dict[str, object]]:
         return rows
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     if previous_success:
         asyncio.run(refreshable(assquack_config=config))
     rows.clear()
@@ -199,6 +204,7 @@ def test_failed_extraction_after_rollover_preserves_publication(
             raise RuntimeError("synthetic extraction failure")
 
     config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_target_mb=0.000001),
     )
@@ -250,6 +256,7 @@ def test_per_call_megabyte_target_controls_actual_fragment_boundaries(
         return [{"v": "x" * 22}] * 4
 
     config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_target_mb=target_mb),
     )

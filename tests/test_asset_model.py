@@ -9,12 +9,13 @@ import pytest
 from assquack import (
     AssquackArtifact,
     AssquackAsset,
-    AssquackCallable,
     AssquackConfig,
     AssquackDefinition,
     AssquackManifest,
+    AssquackResult,
     AssquackStore,
     IngestionConfig,
+    RetentionPolicy,
     asset,
 )
 from assquack._storage.tables import TableReference
@@ -40,6 +41,11 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
         {
             "function": f"{orders.fn.__module__}.{orders.fn.__qualname__}",
             "name": "acme.orders_east",
+            "operation_name": "acme.orders_east",
+            "database_path": str(config.resolved_database_path.resolve()),
+            "schema_name": "acme",
+            "table_name": "orders_east",
+            "mode": "replace",
             "arguments": {"customer": "acme", "region": "east"},
         },
         default=repr,
@@ -48,9 +54,9 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
     )
     assert request.request_id == hashlib.sha256(identity.encode()).hexdigest()
     assert not config.resolved_database_path.exists()
-    assert not hasattr(orders, "query") and not hasattr(orders, "exists")
-    published = asyncio.run(AssquackCallable(derived)(region="east"))
-    assert isinstance(published, AssquackAsset)
+    assert hasattr(orders, "query") and not hasattr(orders, "exists")
+    published = asyncio.run(derived(region="east"))
+    assert isinstance(published, AssquackResult)
     assert isinstance(published.manifest, AssquackManifest)
     assert derived.table == "acme.orders_west"
 
@@ -58,8 +64,8 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
 def test_asset_manifest_is_current_but_incoming_artifact_is_original(tmp_path):
     config = AssquackConfig(
         home=tmp_path,
-        ingestion=IngestionConfig(
-            fragment_successful_runs_retained=2,
+        retention=RetentionPolicy(
+            successful_staging_runs=2,
         ),
     )
 
@@ -71,14 +77,27 @@ def test_asset_manifest_is_current_but_incoming_artifact_is_original(tmp_path):
     original = first.manifest
     incoming = first.incoming_artifact
     assert incoming is not None and incoming.complete and incoming.owned
-    assert incoming.data is None and incoming.staging_table is None
+    assert incoming.data is None and incoming.staging_table is not None
     second = asyncio.run(orders(2))
-    assert first.manifest == second.manifest
-    assert first.run_id != original.run_id
-    assert asyncio.run(first.query("SELECT value")).fetchall() == [(2,)]
-    assert asyncio.run(incoming.query("SELECT value")).fetchall() == [(1,)]
+    assert first.asset.manifest == second.manifest
+    assert first.manifest == original
+    assert first.run_id == original.run_id
+    assert asyncio.run(first.asset.query("SELECT value")).fetchall() == [(2,)]
+    relation = asyncio.run(incoming.query("SELECT value"))
+    assert relation is not None
+    assert relation.fetchall() == [(1,)]
     cached = asyncio.run(orders.cache_first()(2))
-    assert cached.cached and cached.incoming_artifact is None
+    assert cached.cached and cached.incoming_artifact.cached
+    assert cached.run_id == second.run_id
+    placeholder = cached.incoming_artifact
+    assert placeholder.run_id is None and placeholder.row_count is None
+    assert placeholder.store is None and placeholder.staging_table is None
+    assert placeholder.directory is None and placeholder.fragments == []
+    assert (
+        placeholder.data is None and not placeholder.complete and not placeholder.owned
+    )
+    assert asyncio.run(placeholder.query("invalid SQL is not executed")) is None
+    assert not incoming.cached
     with inspect_database(config) as connection:
         assert connection.execute(
             "SELECT count(*) FROM assquack_meta.runs"
@@ -86,7 +105,7 @@ def test_asset_manifest_is_current_but_incoming_artifact_is_original(tmp_path):
         assert connection.execute(
             "SELECT count(*) FROM information_schema.tables "
             "WHERE table_schema='assquack_stage'"
-        ).fetchone() == (0,)
+        ).fetchone() == (2,)
 
 
 def test_collector_streams_artifacts_and_releases_input_data(tmp_path):
@@ -105,16 +124,18 @@ def test_collector_streams_artifacts_and_releases_input_data(tmp_path):
 
     result = asyncio.run(source())
     incoming = result.incoming_artifact
-    assert incoming is not None and incoming.incoming_row_count == 3
+    assert incoming is not None and incoming.row_count == 3
     assert len(incoming.fragments) == 3
     assert all(page.data is None for page in pages)
-    assert asyncio.run(incoming.query("SELECT sum(value)")).fetchall() == [(3,)]
+    relation = asyncio.run(incoming.query("SELECT sum(value)"))
+    assert relation is not None
+    assert relation.fetchall() == [(3,)]
 
     @asset("main.copy", config=config)
     def copied():
         return incoming
 
-    assert asyncio.run(copied()).published_row_count == 3
+    assert asyncio.run(copied()).manifest.published_row_count == 3
     assert incoming.complete
 
 
@@ -148,7 +169,7 @@ def test_failed_collector_keeps_evidence_without_claiming_complete_count(
     incoming = attempts[0].artifact
     assert closed == [True]
     assert incoming.owned and not incoming.complete
-    assert incoming.incoming_row_count is None
+    assert incoming.row_count is None
     assert incoming.fragments and incoming.directory.exists()
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -177,7 +198,7 @@ def test_manifest_measures_final_table_instead_of_incoming_count(tmp_path, monke
 
     result = asyncio.run(orders())
     assert result.incoming_artifact is not None
-    assert result.incoming_artifact.incoming_row_count == 1
+    assert result.incoming_artifact.row_count == 1
     assert result.manifest.published_row_count == 2
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -193,27 +214,66 @@ def test_manifest_exports_only_current_run_and_empty_artifact_queries(tmp_path):
         return [{"value": i} for i in range(count)]
 
     old = asyncio.run(orders(1))
-    old.export(str(tmp_path / "old.parquet"))
-    assert len(old.manifest.exports) == 1
+    old.asset.export(str(tmp_path / "old.parquet"))
+    assert len(old.asset.manifest.exports) == 1
     current = asyncio.run(orders(0))
     assert current.manifest.exports == ()
     assert current.manifest.published_row_count == 0
     incoming = current.incoming_artifact
-    assert incoming is not None and incoming.incoming_row_count == 0
+    assert incoming is not None and incoming.row_count == 0
     relation = asyncio.run(incoming.query("SELECT count(*)"))
     assert isinstance(relation, duckdb.DuckDBPyRelation)
     assert relation.fetchall() == [(0,)]
-    old.export(str(tmp_path / "current.parquet"))
-    assert len(current.manifest.exports) == 1
-    assert current.manifest.exports[0].row_count == 0
+    old.asset.export(str(tmp_path / "current.parquet"))
+    assert len(current.asset.manifest.exports) == 1
+    assert current.asset.manifest.exports[0].row_count == 0
 
 
-def test_asset_exists_is_table_availability_not_request_cache(tmp_path):
+def test_asset_exists_requires_a_successful_publication_and_table(tmp_path):
     store = AssquackStore(AssquackConfig(home=tmp_path))
-    handle = AssquackAsset(store, TableReference("main", "orders"))
+    handle = AssquackAsset(store, TableReference("main", "orders"), "main.orders")
     assert not handle.exists()
     with store.connection() as connection:
         connection.execute("CREATE TABLE orders AS SELECT 1 AS value")
-    assert handle.exists()
+    assert not handle.exists()
     with pytest.raises(LookupError):
         _ = handle.manifest
+
+
+def test_asset_exists_accepts_successful_empty_publication_and_rejects_missing_table(
+    tmp_path,
+):
+    @asset("main.orders", config=AssquackConfig(home=tmp_path))
+    def orders():
+        return []
+
+    result = asyncio.run(orders())
+    assert result.asset.exists()
+    with result.asset.store.connection() as connection:
+        connection.execute(f"DROP TABLE {result.asset.table.sql}")
+    assert not result.asset.exists()
+
+
+@pytest.mark.parametrize("status", ["running", "failed"])
+def test_asset_exists_checks_current_publication_success_not_result_run(
+    tmp_path, status
+):
+    @asset("main.orders", config=AssquackConfig(home=tmp_path))
+    def orders(value):
+        return [{"value": value}]
+
+    first = asyncio.run(orders(1))
+    second = asyncio.run(orders(2))
+    with first.asset.store.connection() as connection:
+        connection.execute(
+            "UPDATE assquack_meta.runs SET status=? WHERE run_id=?",
+            [status, first.run_id],
+        )
+    assert first.asset.exists()
+    assert first.run_id != second.run_id
+    with first.asset.store.connection() as connection:
+        connection.execute(
+            "UPDATE assquack_meta.runs SET status=? WHERE run_id=?",
+            [status, second.run_id],
+        )
+    assert not first.asset.exists()

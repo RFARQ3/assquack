@@ -25,7 +25,7 @@ def test_sibling_requests_keep_their_own_formatted_options():
     overridden = orders.request((), {"endpoint": "returns"})
 
     assert first.table.table_name == "orders"
-    assert first.definition_name == "source_orders"
+    assert first.asset_name == "source_orders"
     assert first.export == {
         "uri": "raw/orders.parquet",
         "format": "parquet",
@@ -126,8 +126,8 @@ def test_pending_call_uses_current_nested_arguments(tmp_path, argument_source):
 
     filters["ids"].append(3)
     result = asyncio.run(pending)
-    assert result.published_row_count == 3
-    assert asyncio.run(result.query("SELECT id ORDER BY id")).fetchall() == [
+    assert result.manifest.published_row_count == 3
+    assert asyncio.run(result.asset.query("SELECT id ORDER BY id")).fetchall() == [
         (1,),
         (2,),
         (3,),
@@ -166,9 +166,9 @@ def test_call_resolves_arguments_and_config_when_awaited(tmp_path):
     result = asyncio.run(pending)
     result_manifest = result.manifest
 
-    assert result.table.table_name == "customers"
+    assert result.asset.table.table_name == "customers"
     assert result_manifest.request_id == expected.request_id
-    assert result.config is config
-    assert asyncio.run(result.query()).fetchall()[0][2] == "customers"
+    assert result.asset.store.config is config
+    assert asyncio.run(result.asset.query()).fetchall()[0][2] == "customers"
     assert (tmp_path / "second/customers.parquet").is_file()
     assert not (tmp_path / "first").exists()

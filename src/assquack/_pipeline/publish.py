@@ -58,6 +58,7 @@ def publication_strategy(mode: str) -> PublicationStrategy:
 
 def publish(run: AssquackRun) -> None:
     """Replace the table and publication metadata inside the pipeline transaction."""
+    run.storage.check_asset_name(run.request.table, run.request.asset_name)
     run.published_row_count = run.storage.publish(
         run.artifact,
         run.request.table,

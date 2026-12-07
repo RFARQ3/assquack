@@ -28,6 +28,7 @@ def test_cache_expires_at_ttl_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
         "run",
         "request",
         "test",
+        "test",
         now - timedelta(hours=2),
         1,
     )
@@ -38,6 +39,7 @@ def test_cache_expires_at_ttl_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
         TableReference("main", "test"),
         "future",
         "request",
+        "test",
         "test",
         now + timedelta(hours=1),
         1,

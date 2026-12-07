@@ -45,7 +45,7 @@ class FileSystemDestination(ExportDestination):
     )
 
     def resolve(
-        self, export: str | Mapping[str, str] | None, *, definition_name: str
+        self, export: str | Mapping[str, str] | None, *, asset_name: str
     ) -> tuple[ExportTarget, ...]:
         self._release()
         authentication: Authenticator | None = None
@@ -57,7 +57,7 @@ class FileSystemDestination(ExportDestination):
                 if self.format is not None:
                     export = {"uri": export, "format": self.format}
             targets = parse_export_targets(
-                export, definition_name=definition_name, base_uri=self.base_uri
+                export, asset_name=asset_name, base_uri=self.base_uri
             )
             preparation = self._preparations.select(targets[0].resolved_uri)
             authentication = self._authenticators.select(preparation.kind, self.auth)

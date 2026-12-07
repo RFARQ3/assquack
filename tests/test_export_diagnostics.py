@@ -25,7 +25,7 @@ def destination(monkeypatch):
 
 
 def export(destination, failures):
-    target = destination.resolve("orders.parquet", definition_name="orders")[0]
+    target = destination.resolve("orders.parquet", asset_name="orders")[0]
     connection = MagicMock(spec=duckdb.DuckDBPyConnection)
 
     def execute(sql, parameters=None):

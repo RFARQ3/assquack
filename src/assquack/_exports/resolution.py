@@ -13,7 +13,7 @@ from assquack._exports.models import ExportTarget
 @contextmanager
 def resolve_exports(
     export: str | Mapping[str, str] | None,
-    definition_name: str,
+    asset_name: str,
     configured: ExportDestination | None,
 ) -> Generator[tuple[tuple[ExportDestination, ExportTarget], ...], None, None]:
     """Own destination state until cache lookup and all writes have finished."""
@@ -22,7 +22,7 @@ def resolve_exports(
     try:
         if destination is not None:
             destination._release()  # pyright: ignore[reportPrivateUsage]
-            for target in destination.resolve(export, definition_name=definition_name):
+            for target in destination.resolve(export, asset_name=asset_name):
                 if not target.destination_fingerprint:
                     raise ExportError(
                         "Resolved destinations must supply a fingerprint."

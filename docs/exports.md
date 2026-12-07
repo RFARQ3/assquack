@@ -44,7 +44,7 @@ flowchart LR
 
 ## Manual Exports
 
-`result.export(destination: str | ExportDestination)` requires one destination.
+`result.asset.export(destination: str | ExportDestination)` requires one destination.
 A string is filesystem shorthand with `auth="auto"`, independent of configured
 automatic destination. Relative paths and `mad://` aliases resolve under
 `<home>/exports`; absolute local paths, file URIs and supported Azure URIs keep
@@ -327,7 +327,7 @@ remain outside this scope.
 
 The shared DuckDB file writer supports all three formats with local/file paths and `abfss://`, `az://`, and `azure://`
 URIs, including aliases resolved against an Azure destination base. Other remote
-schemes remain unsupported. Automatic exports and `result.export(...)`
+schemes remain unsupported. Automatic exports and `result.asset.export(...)`
 register temporary credential-chain or SAS authentication on the actual COPY connection;
 see [ADLS credentials](configuration.md#adls-credentials) for all configuration.
 
@@ -425,7 +425,7 @@ CSV `header: true` and JSON `array: false`; Parquet uses native defaults.
 
 Formats run in declaration order at the configured destination.
 With `exports=None`, no automatic output or export-manifest cache
-requirement is added. Manual exports use the destination supplied to `result.export(...)`.
+requirement is added. Manual exports use the destination supplied to `result.asset.export(...)`.
 
 Outputs are written in that order. If one fails, the call raises and
 stops exporting. Earlier completed outputs and their manifests remain; the failed

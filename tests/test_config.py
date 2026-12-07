@@ -8,6 +8,7 @@ from assquack import (
     AssquackConfig,
     FileSystemDestination,
     IngestionConfig,
+    RetentionPolicy,
     SchemaConfig,
 )
 
@@ -226,22 +227,24 @@ def test_environment_is_not_a_config_field():
 @pytest.mark.parametrize(
     "field,default",
     [
-        ("fragment_successful_runs_retained", 1),
-        ("fragment_failed_runs_retained", 3),
+        ("successful_fragment_runs", 0),
+        ("successful_staging_runs", 1),
+        ("failed_staging_runs", 3),
+        ("failed_fragment_runs", 3),
     ],
 )
 def test_fragment_retention_configuration(monkeypatch, field, default):
-    variable = "ASSQUACK_INGESTION__" + field.upper()
+    variable = "ASSQUACK_RETENTION__" + field.upper()
     monkeypatch.delenv(variable, raising=False)
-    assert getattr(IngestionConfig(), field) == default
+    assert getattr(RetentionPolicy(), field) == default
     for value in (0, 2, 10):
         monkeypatch.setenv(variable, str(value))
-        assert getattr(AssquackConfig().ingestion, field) == value
-        assert getattr(IngestionConfig.model_validate({field: value}), field) == value
+        assert getattr(AssquackConfig().retention, field) == value
+        assert getattr(RetentionPolicy.model_validate({field: value}), field) == value
     for invalid in ("-1", "1.5", "invalid"):
         monkeypatch.setenv(variable, invalid)
         with pytest.raises(ValidationError):
             AssquackConfig()
         monkeypatch.delenv(variable)
         with pytest.raises(ValidationError):
-            IngestionConfig.model_validate({field: invalid})
+            RetentionPolicy.model_validate({field: invalid})

@@ -65,7 +65,7 @@ def test_pipeline_records_failure_when_a_stage_helper_raises(
         assert connection.execute(
             "SELECT count(*) FROM information_schema.tables "
             "WHERE table_schema = 'assquack_stage'"
-        ).fetchone() == (0,)
+        ).fetchone() == (int(failed_stage in {"publish", "export"}),)
     assert not ACTIVE_RUNS
 
 

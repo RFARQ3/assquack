@@ -189,30 +189,37 @@ Environment overrides are
 
 ### Fragment Retention
 
-Fragment retention applies to the published table, identified by database, schema
-and table name. Runs from different assets or arguments share its allowance.
+`AssquackConfig.retention` contains a dedicated `RetentionPolicy` for both raw
+fragments and typed staging tables. Counts apply across requests writing to the
+same database, schema and table.
 
-| Ingestion field | Environment variable | Default |
-| --- | --- | --- |
-| `fragment_successful_runs_retained` | `ASSQUACK_INGESTION__FRAGMENT_SUCCESSFUL_RUNS_RETAINED` | `1` |
-| `fragment_failed_runs_retained` | `ASSQUACK_INGESTION__FRAGMENT_FAILED_RUNS_RETAINED` | `3` |
-
-Set whole numbers of zero or more. Zero deletes that category's fragments when
-its run finishes. Invalid values fail configuration validation. Counts refer to
-runs, including all their fragment files, rather than individual files or bytes.
+| RetentionPolicy field | Environment variable | Default |
+| --- | --- | ---: |
+| `successful_staging_runs` | `ASSQUACK_RETENTION__SUCCESSFUL_STAGING_RUNS` | 1 |
+| `failed_staging_runs` | `ASSQUACK_RETENTION__FAILED_STAGING_RUNS` | 3 |
+| `successful_fragment_runs` | `ASSQUACK_RETENTION__SUCCESSFUL_FRAGMENT_RUNS` | 0 |
+| `failed_fragment_runs` | `ASSQUACK_RETENTION__FAILED_FRAGMENT_RUNS` | 3 |
 
 ```python
-config = AssquackConfig(ingestion=IngestionConfig(
-    fragment_successful_runs_retained=2,
-    fragment_failed_runs_retained=5,
+from assquack import AssquackConfig, RetentionPolicy
+
+config = AssquackConfig(retention=RetentionPolicy(
+    successful_staging_runs=1,
+    failed_staging_runs=3,
+    successful_fragment_runs=0,
+    failed_fragment_runs=3,
 ))
 ```
 
-Cleanup uses the configuration of the invocation performing it. Assets writing
-to the same table should use the same retention settings. There is no background
-cleanup or disk-size cap: large runs, many tables and failed cleanup can still use
-substantial disk space. Tables not invoked again receive no further cleanup.
-Caching, published tables and exports are unaffected. See the
+Use nonnegative whole numbers. Zero removes that category's data after completion;
+counts refer to runs, not individual files or bytes. Failed staging tables can
+only be retained if created. These settings replace the former fragment-retention
+fields under `ingestion`; fragment directory and size settings remain there.
+
+Cleanup uses the invoking configuration. Definitions writing to the same table
+should use the same retention policy. Active runs and caller-owned files remain
+protected. There is no background cleanup or disk-size cap. Retention does not
+remove the maintained table, metadata or exports. See the
 [lifecycle rules](materialization-lifecycle.md#fragment-retention-and-interrupted-runs).
 
 Each new run saves its selected configuration as nested JSON in
@@ -364,7 +371,7 @@ variables are not interpreted. There are no `enabled`, `default_format`,
 `snapshot_runs`, `options`, writer or adapter selectors. Unknown destination
 fields fail validation. Snapshots and custom COPY options remain unsupported.
 
-`result.export(destination)` explicitly exports even with `exports=None`.
+`result.asset.export(destination)` explicitly exports even with `exports=None`.
 It uses the supplied string or destination object independently of automatic
 export configuration. Strings use `auth="auto"` and resolve relative to
 `<home>/exports`. Filesystem objects provide `base_uri`, `auth`, and optional

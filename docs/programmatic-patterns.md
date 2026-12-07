@@ -24,13 +24,14 @@ Start with these objects and functions. Each owns a different responsibility:
 | `asset()` and `AssquackDefinition` | Describe a reusable producer and its options. | Decorator factory, callable object, fluent copies |
 | `AssetTemplateFormatter` | Resolve declarations using currently available arguments. | Partial evaluation, deferred resolution |
 | `AssquackRequest` | Describe one invocation after binding its arguments. | Command message, data transfer object |
-| `AssquackCallable` and `run_pipeline()` | Coordinate capture, inference, publication, and exports. | Command handler, transaction script, pipeline |
+| `run_pipeline()` | Coordinate capture, inference, publication, and exports. | Command handler, transaction script, pipeline |
 | Publication and schema strategies | Own individual policy decisions within that pipeline. | Strategy |
 | `AssquackStore` | Own database access, metadata, staging and publication. | Repository and transaction boundary |
 | `ExportDestination` | Resolve and write outputs through a common contract. | Strategy, polymorphism |
 | `AssquackArtifact` and `AssquackCollector` | Represent incoming data and capture it incrementally. | Streaming collection |
 | `AssquackManifest` | Read the current publication and associated exports. | Typed read model |
-| `AssquackAsset` | Provide access to the maintained table. | Dataset handle |
+| `AssquackAsset` | Provide access to the maintained table. | Dataset access |
+| `AssquackResult` | Keep a fixed publication snapshot and call metadata beside the live asset. | Call result |
 
 The request is the hand-off between the Python-facing API and execution. The
 pipeline coordinates the work; the repository owns metadata SQL; strategies own
@@ -48,7 +49,7 @@ the producer, bound argument references, resolved destination, mode and cache po
 The selected configuration, identity and destinations are resolved when execution
 starts, before the producer can mutate its inputs. See [asset concepts](asset-concepts.md).
 
-The definition delegates to `AssquackCallable`, which passes that request to the
+The definition passes that resolved request directly to the
 [`run_pipeline()` function](../src/assquack/_pipeline/__init__.py), which
 executes the work. `AssquackRun` holds changing stage progress separately from the
 request's inputs.
@@ -237,14 +238,14 @@ with additional behavior.
 
 **Instance:** [`asset()`](../src/assquack/_decorator.py) returns a `decorate()` closure,
 which constructs `AssquackDefinition` around the producer function. The resulting
-object is callable through `__call__()`, which captures the request immediately
-and returns the pipeline coroutine to await. It also offers
-binding, caching, query, and existence operations.
+object is callable through asynchronous `__call__()`: when awaited, it resolves
+the request and awaits `run_pipeline()` directly. The definition also offers
+binding, caching and cache-aware querying; existence checks belong to the asset.
 
 This is a Python decorator factory and a callable wrapper. It is not a textbook
 GoF Decorator that preserves an identical component interface: the wrapped
 producer might return rows, whereas calling the asset returns an
-`AssquackAsset` after materialization.
+`AssquackResult` after materialization.
 
 ## 12. Fluent copies and partial binding
 
@@ -330,15 +331,16 @@ execution. [`AssquackAsset`](../src/assquack/_asset.py) provides `query()`,
 `to_df()`, `exists()`, and `export()` over a published table. The package's
 [`__init__.py`](../src/assquack/__init__.py) collects the supported public imports.
 
-The result is a handle containing table and run information, not a container
-holding every row. Its table reference is not a historical snapshot: later
-replacement of that table can change what a query reads.
+The result groups a live asset with a fixed manifest, run ID and call metadata.
+It does not hold every row. Later replacement changes what its asset queries
+read, while the result manifest and run ID remain fixed.
 
 [`execute_query()`](../src/assquack/_query.py) returns a native lazy
 `DuckDBPyRelation`. DuckDB owns query planning and chaining; Assquack supplies
 the quoted source table. Fetching results or capturing the relation with `COPY`
 executes it. The returned `AssquackAsset.query()` reads the maintained table
-without re-extraction; definitions have no query convenience method.
+without re-extraction. Definition `.query()` resolves the request and reuses
+valid cached data or executes before querying.
 
 ## 16. Value objects and typed records
 

@@ -27,13 +27,13 @@ def export_asset(
     """Resolve a manual target, then coordinate writing and manifest recording."""
     declaration = destination if isinstance(destination, str) else None
     configured = (
-        FileSystemDestination(base_uri=str(result.config.home / "exports"))
+        FileSystemDestination(base_uri=str(result.store.config.home / "exports"))
         if isinstance(destination, str)
         else destination
     )
-    with resolve_exports(declaration, result.definition_name, configured) as exports:
-        with database_operation(result.config) as connection:
-            catalog = database_catalog(result.config)
+    with resolve_exports(declaration, result.name, configured) as exports:
+        with database_operation(result.store.config) as connection:
+            catalog = database_catalog(result.store.config)
             metadata = result.store
             table = replace(result.table, catalog_name=catalog)
             publication = metadata.manifest(table)

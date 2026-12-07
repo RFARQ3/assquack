@@ -18,6 +18,8 @@ def execute_query(
     params: Sequence[object] | Mapping[str, object] | None = None,
 ) -> duckdb.DuckDBPyRelation:
     with database_operation(config) as connection:
+        # The decorator supplies schema and table; config supplies the database.
+        # Copy the reference with that database name, without changing any data.
         table = replace(table, catalog_name=database_catalog(config))
         # Only the physical source is generated; DuckDB owns the caller's SQL.
         statement = f"FROM {table.sql}"

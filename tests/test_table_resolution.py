@@ -14,7 +14,7 @@ def test_missing_schema_warns_and_uses_main() -> None:
     ):
         table = _resolve_table(
             "orders",
-            definition_name="orders",
+            asset_name="orders",
         )
 
     assert table == TableReference("main", "orders")
@@ -25,7 +25,7 @@ def test_qualified_table_uses_its_declared_schema_without_warning() -> None:
         warnings.simplefilter("error", MissingAssetSchemaWarning)
         table = _resolve_table(
             "bronze.orders",
-            definition_name="orders",
+            asset_name="orders",
         )
 
     assert table == TableReference("bronze", "orders")

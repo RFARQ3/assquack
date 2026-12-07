@@ -83,12 +83,12 @@ def test_environment_credentials_used_by_both_export_paths(
     async def run():
         result = await orders(assquack_config=config)
         if explicit and running_loop:
-            result.export(destination)
+            result.asset.export(destination)
         return result
 
     result = asyncio.run(run())
     if explicit and not running_loop:
-        result.export(destination)
+        result.asset.export(destination)
     assert [call.args[0] for call in read.call_args_list] == [
         "AZURE_STORAGE_SAS_TOKEN",
         "AZURE_STORAGE_ACCOUNT_NAME",
@@ -120,7 +120,7 @@ def test_local_does_not_read_credentials(tmp_path, monkeypatch):
         side_effect=AssertionError("Local export must not read credentials")
     )
     monkeypatch.setattr("assquack._exports.authentication.credentials.getenv", read)
-    target = destination.resolve("orders.parquet", definition_name="orders")[0]
+    target = destination.resolve("orders.parquet", asset_name="orders")[0]
     destination.export(MagicMock(), TableReference("main", "orders"), target)
     read.assert_not_called()
 
@@ -216,7 +216,7 @@ def test_registered_preparation_and_auth_use_shared_writer(tmp_path):
     )
     assert events == ["enter", "exit"]
     assert output.read_bytes().startswith(b"PAR1")
-    result.export(destination)
+    result.asset.export(destination)
     assert events == ["enter", "exit", "enter", "exit"]
 
 
@@ -240,7 +240,7 @@ class SyntheticDestination(ExportDestination):
     _written: list[str] = PrivateAttr(default_factory=list)
 
     def resolve(
-        self, export: str | Mapping[str, str] | None, *, definition_name: str
+        self, export: str | Mapping[str, str] | None, *, asset_name: str
     ) -> tuple[ExportTarget, ...]:
         # A non-file destination is free to interpret the declaration itself.
         return (
@@ -273,7 +273,7 @@ def test_generic_destination_does_not_require_file_formats(tmp_path):
     config = AssquackConfig(home=tmp_path, exports=destination)
     result = asyncio.run(orders(assquack_config=config))
     assert destination._written == ["record:orders"]
-    assert result.export(destination) == "record:orders"
+    assert result.asset.export(destination) == "record:orders"
     assert destination._written == ["record:orders", "record:orders"]
     assert asyncio.run(orders.cache_first()(assquack_config=config)).cached
     with inspect_database(config) as db:
@@ -348,5 +348,5 @@ def test_absolute_local_path_keeps_location_with_remote_base(path):
     destination = FileSystemDestination(
         base_uri="abfss://exampleaccount.dfs.core.windows.net/lake"
     )
-    target = destination.resolve(path, definition_name="orders")[0]
+    target = destination.resolve(path, asset_name="orders")[0]
     assert target.resolved_uri == str(Path(path).resolve())

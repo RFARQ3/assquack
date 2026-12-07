@@ -18,7 +18,7 @@ EXPORT_FORMATS = frozenset(_FORMAT_OPTIONS)
 def parse_export_targets(
     export: str | Mapping[str, str],
     *,
-    definition_name: str,
+    asset_name: str,
     base_uri: str,
 ) -> tuple[ExportTarget, ...]:
     """Expand one declaration, retaining its first format as the default output."""
@@ -54,7 +54,7 @@ def parse_export_targets(
 
     if first in EXPORT_FORMATS:
         selected_format = first
-        stem = definition_name
+        stem = asset_name
     elif suffix:
         selected_format = suffix[1:]
         if selected_format not in EXPORT_FORMATS:

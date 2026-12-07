@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import duckdb
 import pytest
 
-from assquack import AssquackConfig, IngestionConfig, asset
+from assquack import AssquackConfig, IngestionConfig, RetentionPolicy, asset
 from assquack._storage.fragment_writer import fragment_run_directory
 from assquack._storage.retention import prune_fragments
 from assquack._storage.tables import TableReference
@@ -39,6 +39,7 @@ def test_retention_preserves_success_and_three_failures_then_retries_fresh(
             raise RuntimeError("extraction failed")
 
     config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path / "database",
         ingestion=IngestionConfig(
             fragment_directory=tmp_path / "configured-fragments",
@@ -104,7 +105,9 @@ def test_parameterized_table_names_have_separate_retention(
     async def orders(region: str) -> list[dict[str, str]]:
         return [{"region": region}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     other = asyncio.run(orders("west", assquack_config=config))
     other_manifest = other.manifest
     old = asyncio.run(orders("east", assquack_config=config))
@@ -145,14 +148,16 @@ def seed_run(
     table = table or ("other" if request_id == "b" * 64 else "orders")
     connection.execute(
         "INSERT INTO assquack_meta.requests "
-        "(request_id, definition_name, schema_name, table_name, materialization_mode) "
-        "VALUES (?, 'orders', 'main', ?, 'replace') ON CONFLICT DO NOTHING",
+        "(request_id, asset_name, operation_name, schema_name, table_name, "
+        "materialization_mode) "
+        "VALUES (?, 'orders', 'orders', 'main', ?, 'replace') ON CONFLICT DO NOTHING",
         [request_id, table],
     )
     connection.execute(
         "INSERT INTO assquack_meta.runs "
         "(run_id, request_id, status, runtime, materialized_at, outcome, config, "
-        "schema_name, table_name) VALUES (?, ?, ?, ?, ?, ?, ?, 'main', ?)",
+        "schema_name, table_name, asset_name, operation_name) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'main', ?, 'orders', 'orders')",
         [
             run_id,
             request_id,
@@ -173,7 +178,9 @@ def seed_run(
 def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
     tmp_path: Path,
 ) -> None:
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         old_success = seed_run(connection, root, "f" * 32, "success", 1)
@@ -191,13 +198,15 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
         orphan.mkdir()
         (orphan / "fragment=000000.ndjson").write_text("orphan", encoding="utf-8")
         before = connection.execute(
-            "SELECT to_json(r) FROM assquack_meta.runs r ORDER BY run_id"
+            "SELECT to_json(r) FROM (SELECT * EXCLUDE "
+            "(fragments_pruned, staging_pruned) FROM assquack_meta.runs) "
+            "r ORDER BY run_id"
         ).fetchall()
 
         prune_fragments(
             AssquackStore(config),
             TableReference("main", "orders"),
-            config.ingestion,
+            config.retention,
         )
 
         assert not old_success.exists()
@@ -208,7 +217,9 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
         )
         assert (
             connection.execute(
-                "SELECT to_json(r) FROM assquack_meta.runs r ORDER BY run_id"
+                "SELECT to_json(r) FROM (SELECT * EXCLUDE "
+                "(fragments_pruned, staging_pruned) FROM assquack_meta.runs) "
+                "r ORDER BY run_id"
             ).fetchall()
             == before
         )
@@ -229,7 +240,9 @@ def test_colliding_orphan_is_not_claimed_by_failed_run_and_later_deleted(
             raise RuntimeError("fresh failure")
         return [{"id": 1}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     clock.now.return_value += timedelta(seconds=1)
@@ -267,7 +280,9 @@ def test_colliding_orphan_is_not_claimed_by_failed_run_and_later_deleted(
 def test_retention_rejects_redirected_directories(
     tmp_path: Path, redirect: str
 ) -> None:
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         old = seed_run(connection, root, "a" * 32, "success", 1)
@@ -300,7 +315,7 @@ def test_retention_rejects_redirected_directories(
         prune_fragments(
             AssquackStore(config),
             TableReference("main", "orders"),
-            config.ingestion,
+            config.retention,
         )
 
         assert link.exists()
@@ -315,7 +330,9 @@ def test_retention_rejects_redirected_directories(
 def test_unknown_content_prevents_partial_deletion(
     tmp_path: Path, unexpected: str
 ) -> None:
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         old = seed_run(connection, root, "a" * 32, "success", 1)
@@ -328,7 +345,7 @@ def test_unknown_content_prevents_partial_deletion(
         prune_fragments(
             AssquackStore(config),
             TableReference("main", "orders"),
-            config.ingestion,
+            config.retention,
         )
         assert extra.exists()
         assert (old / "fragment=000000.partial").read_text() == "evidence"
@@ -349,7 +366,9 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
             raise RuntimeError("original extraction error")
         return [{"id": 1}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     with inspect_database(config, bootstrap=True) as connection:
@@ -402,7 +421,9 @@ def test_cache_hit_recovers_interrupted_runs_without_reextracting(
         calls += 1
         return [{"id": calls}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     root = config.resolved_fragment_directory
@@ -457,9 +478,11 @@ def test_catalog_cleanup_failure_preserves_successful_result(
         raise duckdb.IOException("synthetic catalog cleanup failure")
 
     monkeypatch.setattr(AssquackStore, "find_obsolete_fragment_runs", fail_selection)
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     result = asyncio.run(orders(assquack_config=config))
-    assert result.published_row_count == 1
+    assert result.manifest.published_row_count == 1
     assert "synthetic catalog cleanup failure" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -470,7 +493,9 @@ def test_catalog_cleanup_failure_preserves_successful_result(
 def test_equal_timestamps_still_retain_exactly_three_failed_runs(
     tmp_path: Path,
 ) -> None:
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         directories = [
@@ -478,10 +503,10 @@ def test_equal_timestamps_still_retain_exactly_three_failed_runs(
             for number in range(1, 6)
         ]
         metadata = AssquackStore(config)
-        prune_fragments(metadata, TableReference("main", "orders"), config.ingestion)
+        prune_fragments(metadata, TableReference("main", "orders"), config.retention)
         retained = {path for path in directories if path.exists()}
         assert len(retained) == 3
-        prune_fragments(metadata, TableReference("main", "orders"), config.ingestion)
+        prune_fragments(metadata, TableReference("main", "orders"), config.retention)
         assert {path for path in directories if path.exists()} == retained
         assert connection.execute(
             "SELECT count(*) FROM assquack_meta.runs"
@@ -502,6 +527,7 @@ def test_cancelled_capture_keeps_evidence_and_retry_starts_fresh(
             await asyncio.Event().wait()
 
     config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_target_mb=0.000001),
     )
@@ -545,13 +571,15 @@ def test_staging_cleanup_failure_does_not_report_committed_run_as_failed(
         return [{"id": 1}]
 
     monkeypatch.setattr(
-        importlib.import_module("assquack._pipeline.stage"),
-        "drop_shaped_staging",
+        AssquackStore,
+        "prune_staging",
         Mock(side_effect=duckdb.IOException("staging cleanup failed")),
     )
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     result = asyncio.run(orders(assquack_config=config))
-    assert result.published_row_count == 1
+    assert result.manifest.published_row_count == 1
     assert "staging cleanup failed" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
@@ -574,7 +602,9 @@ def test_abort_cleanup_failure_does_not_mask_extraction_error(
         "abort",
         Mock(side_effect=OSError("abort cleanup failed")),
     )
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     with pytest.raises(RuntimeError, match="original extraction error"):
         asyncio.run(orders(assquack_config=config))
     assert "abort cleanup failed" in caplog.text
@@ -585,16 +615,14 @@ def test_abort_cleanup_failure_does_not_mask_extraction_error(
 
 
 @pytest.mark.parametrize("successful,failed", [(1, 3), (2, 1), (0, 0)])
-def test_arguments_and_definition_names_share_table_retention(
-    tmp_path, successful, failed
-):
+def test_arguments_and_operations_share_table_retention(tmp_path, successful, failed):
     @asset("main.shared", name="first")
     def first(value: int, fail: bool = False):
         if fail:
             raise ValueError("source failed")
         return [{"value": value}]
 
-    @asset("MAIN.SHARED", name="second")
+    @asset("MAIN.SHARED", name="first", operation_name="second")
     def second(value: int, fail: bool = False):
         if fail:
             raise ValueError("source failed")
@@ -602,9 +630,9 @@ def test_arguments_and_definition_names_share_table_retention(
 
     config = AssquackConfig(
         home=tmp_path,
-        ingestion=IngestionConfig(
-            fragment_successful_runs_retained=successful,
-            fragment_failed_runs_retained=failed,
+        retention=RetentionPolicy(
+            successful_fragment_runs=successful,
+            failed_fragment_runs=failed,
         ),
     )
     successes = [asyncio.run(first(i, assquack_config=config)) for i in range(3)]
@@ -615,7 +643,7 @@ def test_arguments_and_definition_names_share_table_retention(
 
     with inspect_database(config) as connection:
         records = connection.execute(
-            "SELECT r.run_id, r.request_id, a.definition_name, r.status "
+            "SELECT r.run_id, r.request_id, a.asset_name, r.status "
             "FROM assquack_meta.runs r "
             "JOIN assquack_meta.requests a USING (request_id) "
             "ORDER BY runtime DESC"
@@ -641,10 +669,12 @@ def test_changed_fragment_root_cleans_original_directory(tmp_path):
         return [{"value": value}]
 
     first_config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_directory=tmp_path / "first-root"),
     )
     second_config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path,
         ingestion=IngestionConfig(fragment_directory=tmp_path / "second-root"),
     )
@@ -671,7 +701,9 @@ def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
     def source():
         return [{"id": 1}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     first = asyncio.run(source(assquack_config=config))
     first_manifest = first.manifest
     second_asset = source.with_options(table="main.second")
@@ -681,7 +713,7 @@ def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
     latest_manifest = latest.manifest
     assert (
         first_manifest.request_id
-        == second_manifest.request_id
+        != second_manifest.request_id
         == latest_manifest.request_id
     )
     root = config.resolved_fragment_directory
@@ -701,11 +733,17 @@ def test_same_table_name_in_other_destinations_has_separate_retention(
     def orders():
         return [{"id": 1}]
 
-    config = AssquackConfig(home=tmp_path / "first")
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path / "first"
+    )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     other_config = (
-        AssquackConfig(home=tmp_path / "second", attachment_name="second")
+        AssquackConfig(
+            retention=RetentionPolicy(successful_fragment_runs=1),
+            home=tmp_path / "second",
+            attachment_name="second",
+        )
         if other_destination == "database"
         else config
     )
@@ -725,7 +763,9 @@ def test_same_table_name_in_other_destinations_has_separate_retention(
 
 
 def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     root = config.resolved_fragment_directory
     with inspect_database(config, bootstrap=True) as connection:
         active = seed_run(connection, root, "1" * 32, "success", 1)
@@ -759,7 +799,9 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
         table = TableReference("main", "orders")
         repository.recover_interrupted_runs(table, ("1" * 32,))
         prune_fragments(
-            repository, table, IngestionConfig(fragment_failed_runs_retained=0)
+            repository,
+            table,
+            RetentionPolicy(successful_fragment_runs=1, failed_fragment_runs=0),
         )
         assert active.exists() and published.exists()
         assert not abandoned.exists()
@@ -774,7 +816,9 @@ def test_older_metadata_schema_requires_fresh_database_without_deleting_data(
 ):
     from assquack._storage.catalog import bootstrap_database
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     with inspect_database(config, bootstrap=True) as connection:
         connection.execute("CREATE TABLE preserved AS SELECT 42 AS value")
         connection.execute(
@@ -797,7 +841,7 @@ def test_run_config_snapshot_keeps_nested_settings_and_resolved_paths(
     config = ProjectConfig(
         home=Path("workspace"),
         exports=FileSystemDestination(base_uri="./exports", auth="none"),
-        ingestion=IngestionConfig(fragment_successful_runs_retained=2),
+        retention=RetentionPolicy(successful_fragment_runs=2),
     )
 
     @asset("main.orders", name="orders")
@@ -831,7 +875,7 @@ def test_run_config_snapshot_keeps_nested_settings_and_resolved_paths(
     }
 
     # Later edits and environment values must not rewrite an earlier run's settings.
-    config.ingestion.fragment_successful_runs_retained = 0
+    config.retention.successful_fragment_runs = 0
     monkeypatch.setenv(
         "ASSQUACK_INGESTION__FRAGMENT_DIRECTORY", str(tmp_path / "elsewhere")
     )
@@ -851,6 +895,7 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
     later.mkdir()
     monkeypatch.chdir(original)
     first_config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path / "database",
         ingestion=IngestionConfig(
             fragment_directory=Path("relative-fragments"),
@@ -872,6 +917,7 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
     assert first_directory.exists()
     monkeypatch.chdir(later)
     second_config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1),
         home=tmp_path / "database",
         ingestion=IngestionConfig(
             fragment_directory=Path("relative-fragments"),

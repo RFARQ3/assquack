@@ -43,7 +43,7 @@ def _is_expired(run: AssquackManifest, expiration: timedelta) -> bool:
     if expiration == timedelta(0):
         return True
 
-    materialized_at = run.materialized_at
+    materialized_at = run.last_updated_at
     if materialized_at.tzinfo is None:
         materialized_at = materialized_at.replace(tzinfo=UTC)
     return datetime.now(UTC) - materialized_at >= expiration

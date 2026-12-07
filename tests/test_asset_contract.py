@@ -88,7 +88,7 @@ def test_positional_table_materializes_without_export(tmp_path: Path) -> None:
     orders = asset("sales.orders")(source)
     result = asyncio.run(orders(assquack_config=AssquackConfig(home=tmp_path)))
     assert orders.export is None
-    assert asyncio.run(result.query("SELECT region")).fetchall() == [("au",)]
+    assert asyncio.run(result.asset.query("SELECT region")).fetchall() == [("au",)]
 
 
 def test_default_name_tracks_table_templates_and_execution(tmp_path: Path) -> None:
@@ -103,15 +103,15 @@ def test_default_name_tracks_table_templates_and_execution(tmp_path: Path) -> No
     config = AssquackConfig(home=tmp_path)
     result = asyncio.run(bound(region="uk", assquack_config=config))
     result_manifest = result.manifest
-    assert result.definition_name == "sales.orders_uk"
+    assert result.asset.name == "sales.orders_uk"
     assert bound.name == "sales.orders_nz"
     cached = asyncio.run(definition.cache_first()("uk", assquack_config=config))
     cached_manifest = cached.manifest
-    assert cached.cached and cached.definition_name == result.definition_name
+    assert cached.cached and cached.asset.name == result.asset.name
     assert cached_manifest.request_id == result_manifest.request_id
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT definition_name FROM assquack_meta.requests"
+            "SELECT asset_name FROM assquack_meta.requests"
         ).fetchall() == [("sales.orders_uk",)]
 
 

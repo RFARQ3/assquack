@@ -27,7 +27,7 @@ from database_helpers import inspect_database
 )
 def test_pipe_aliases_expand_in_order(tmp_path: Path, alias: str, stem: str) -> None:
     targets = parse_export_targets(
-        alias, definition_name="customer_summary", base_uri=str(tmp_path / "exports")
+        alias, asset_name="customer_summary", base_uri=str(tmp_path / "exports")
     )
     assert [t.format for t in targets] == ["parquet", "csv", "json"]
     assert [t.role for t in targets] == ["default", "legacy", "legacy"]
@@ -86,7 +86,7 @@ def test_invalid_declarations_fail_before_extraction(
 def test_structured_extensionless_alias(tmp_path: Path, format_name: str) -> None:
     (target,) = parse_export_targets(
         {"uri": "bronze/orders", "format": format_name},
-        definition_name="orders",
+        asset_name="orders",
         base_uri=str(tmp_path / "exports"),
     )
     assert target.logical_uri == f"mad://bronze/orders.{format_name}"
@@ -232,7 +232,7 @@ def test_all_formats_use_azure_auth_and_native_copy(
     )
     destination = config.export_destination
     assert isinstance(destination, FileSystemDestination)
-    targets = destination.resolve("orders.parquet|csv|json", definition_name="orders")
+    targets = destination.resolve("orders.parquet|csv|json", asset_name="orders")
     for target in targets:
         connection = MagicMock(spec=duckdb.DuckDBPyConnection)
         destination.export(connection, TableReference("main", "orders"), target)
@@ -251,11 +251,11 @@ def test_file_uri_and_explicit_export_validation(tmp_path: Path) -> None:
 
     result = asyncio.run(orders(assquack_config=AssquackConfig(home=tmp_path)))
     path = tmp_path / "space and quote's.parquet"
-    assert result.export(path.as_uri()) == str(path)
+    assert result.asset.export(path.as_uri()) == str(path)
     assert path.read_bytes().startswith(b"PAR1")
     for invalid in ("orders.txt", "parquet|parquet"):
         with pytest.raises(ExportError):
-            result.export(invalid)
+            result.asset.export(invalid)
 
 
 def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
@@ -267,7 +267,7 @@ def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
         home=tmp_path, exports=FileSystemDestination(base_uri=str(tmp_path / "exports"))
     )
     result = asyncio.run(empty(assquack_config=config))
-    assert result.published_row_count == 0
+    assert result.manifest.published_row_count == 0
     output = Path(str(tmp_path / "exports"))
     assert (output / "empty.json").read_text() == ""
     with (output / "empty.csv").open(newline="") as file:

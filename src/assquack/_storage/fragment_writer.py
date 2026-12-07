@@ -33,17 +33,17 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def fragment_run_directory(
-    root: Path, definition_name: str, request_id: str, run_id: str
+    root: Path, asset_name: str, request_id: str, run_id: str
 ) -> Path:
     """Build a local, Hive-style path for one asset materialization run."""
 
-    safe_definition_name = _UNSAFE_PARTITION_VALUE.sub("_", definition_name).strip("_")
-    if not safe_definition_name:
-        safe_definition_name = "asset"
+    safe_asset_name = _UNSAFE_PARTITION_VALUE.sub("_", asset_name).strip("_")
+    if not safe_asset_name:
+        safe_asset_name = "asset"
 
     return (
         root
-        / f"asset={safe_definition_name}"
+        / f"asset={safe_asset_name}"
         / f"asset_id={request_id}"
         / f"run_id={run_id}"
     )
@@ -245,6 +245,7 @@ async def write_fragments(
     # Import here because asset execution itself imports the capture pipeline.
     from assquack._artifact import AssquackArtifact
     from assquack._definition import AssquackDefinition
+    from assquack._result import AssquackResult
 
     if value is None:
         return 0
@@ -252,9 +253,12 @@ async def write_fragments(
         return writer.write_rows(cast(Mapping[str, Any], value))
     if isinstance(value, AssquackDefinition):
         value = await value(assquack_config=config)
+    if isinstance(value, AssquackResult):
+        value = value.asset
     if isinstance(value, AssquackArtifact):
-        if value.complete:
-            return writer.write_relation(await value.query())
+        if value.complete or value.cached:
+            relation = await value.query()
+            return writer.write_relation(relation) if relation is not None else 0
         data, value.data = value.data, None
         return await write_fragments(data, writer, config)
     if isinstance(value, AssquackAsset):

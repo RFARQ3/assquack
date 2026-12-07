@@ -35,7 +35,7 @@ def test_from_first_source_ignores_existing_data_table(tmp_path, sql, params):
         with inspect_database(config) as connection:
             connection.execute("CREATE TABLE main.data AS SELECT 999 AS value")
         queried_asset = await items()
-        rows = await (queried_asset).query(sql, params)
+        rows = await (queried_asset).asset.query(sql, params)
         assert rows.project("value").fetchall() == [(3,)]
 
     asyncio.run(run())
@@ -58,16 +58,16 @@ def test_python_variable_chains_and_native_materialization(tmp_path, first):
         published = await reports_asset()
         if first == "asset":
             queried_asset = await reports_asset()
-            reports = await (queried_asset).query("SELECT day, value")
+            reports = await (queried_asset).asset.query("SELECT day, value")
         elif first == "result":
-            reports = await published.query("SELECT day, value")
+            reports = await published.asset.query("SELECT day, value")
         else:
             reports = duckdb.query("SELECT day, value FROM bronze.reports")  # noqa: F841
         latest = duckdb.query("SELECT * FROM reports WHERE day = ?", params=[2])  # noqa: F841
         summary = duckdb.query("SELECT sum(value) AS total FROM latest")
         assert summary.fetchall() == [(7,)]
-        assert (await output(summary)).published_row_count == 1
-        assert (await output(summary)).published_row_count == 1
+        assert (await output(summary)).manifest.published_row_count == 1
+        assert (await output(summary)).manifest.published_row_count == 1
         assert summary.fetchall() == [(7,)]
         assert duckdb.default_connection() is original_default
         assert duckdb.query("SELECT 42").fetchall() == [(42,)]
@@ -90,17 +90,17 @@ def test_same_database_assets_publish_then_join_in_one_execution(tmp_path):
     @asset("silver.joined", config=config)
     async def joined():
         queried_asset = await first()
-        lhs = await (queried_asset).query()  # noqa: F841
+        lhs = await (queried_asset).asset.query()  # noqa: F841
         queried_asset = await second()
-        rhs = await (queried_asset).query()  # noqa: F841
+        rhs = await (queried_asset).asset.query()  # noqa: F841
         return duckdb.query(
             "SELECT l.id, left_value + right_value AS total "
             "FROM lhs AS l JOIN rhs AS r USING(id)"
         )
 
     result = asyncio.run(joined())
-    assert result.published_row_count == 1
-    assert asyncio.run(result.query("SELECT total")).fetchall() == [(10,)]
+    assert result.manifest.published_row_count == 1
+    assert asyncio.run(result.asset.query("SELECT total")).fetchall() == [(10,)]
 
 
 def test_standalone_assets_reuse_owner_and_namespace_is_local(tmp_path):
@@ -117,8 +117,8 @@ def test_standalone_assets_reuse_owner_and_namespace_is_local(tmp_path):
 
     async def run():
         published = await items()
-        first = await published.query("SELECT value")
-        second = await published.query("SELECT value")  # noqa: F841
+        first = await published.asset.query("SELECT value")
+        second = await published.asset.query("SELECT value")  # noqa: F841
         joined = duckdb.query(
             "SELECT a.value + b.value FROM first a CROSS JOIN second b"
         )
@@ -127,7 +127,7 @@ def test_standalone_assets_reuse_owner_and_namespace_is_local(tmp_path):
         with pytest.raises(duckdb.CatalogException):
             duckdb.query("SELECT * FROM argument")
         # A native query error does not prevent subsequent result reads.
-        refreshed = await published.query("SELECT value")
+        refreshed = await published.asset.query("SELECT value")
         assert refreshed.fetchall() == [(3,)]
         assert duckdb.query(
             "SELECT count(*) FROM duckdb_views() "
@@ -217,7 +217,7 @@ def test_native_binding_precedence_and_no_retained_caller_frame(tmp_path):
     async def run():
         await items()
         queried_asset = await items()
-        rows = await (queried_asset).query("SELECT value")
+        rows = await (queried_asset).asset.query("SELECT value")
         unrelated = duckdb.query("SELECT 99 AS value")  # noqa: F841
         __assquack_query__ = rows  # noqa: F841
         assert duckdb.query("SELECT * FROM __assquack_query__").fetchall() == [(3,)]
@@ -248,7 +248,7 @@ def test_native_ctes_compose_through_both_avenues(tmp_path):
 
     queried_asset = asyncio.run(orders())
     rows = asyncio.run(
-        (queried_asset).query("SELECT customer, amount WHERE amount > ?", [1])
+        (queried_asset).asset.query("SELECT customer, amount WHERE amount > ?", [1])
     )
     sql = (
         "WITH totals AS (SELECT customer, sum(amount) AS total "
@@ -274,7 +274,10 @@ def test_result_query_is_lazy_and_uses_quoted_physical_source(tmp_path):
     duckdb.execute(
         'CREATE TABLE "a ""catalog"."a schema"."a ""table" AS SELECT 7 AS value'
     )
-    published = replace(published, table=TableReference("a schema", 'a "table'))
+    published = replace(
+        published,
+        asset=replace(published.asset, table=TableReference("a schema", 'a "table')),
+    )
     calls = []
 
     def observed(value: int) -> int:
@@ -284,7 +287,7 @@ def test_result_query_is_lazy_and_uses_quoted_physical_source(tmp_path):
     duckdb.create_function("observed", observed, side_effects=True)
     duckdb.execute("USE memory")
     duckdb.execute("CREATE TABLE data AS SELECT 999 AS value")
-    rows = asyncio.run(published.query("SELECT observed(value) AS value"))
+    rows = asyncio.run(published.asset.query("SELECT observed(value) AS value"))
     assert calls == []
     assert rows.fetchall() == [(7,)]
     assert calls == [7]
@@ -299,7 +302,7 @@ def test_result_query_leaves_sql_errors_to_duckdb(tmp_path):
 
     published = asyncio.run(items())
     with pytest.raises(duckdb.ParserException):
-        asyncio.run(published.query("WITH x AS (SELECT 1) SELECT * FROM x"))
+        asyncio.run(published.asset.query("WITH x AS (SELECT 1) SELECT * FROM x"))
     duckdb.execute("DROP TABLE main.items")
     with pytest.raises(duckdb.CatalogException):
-        asyncio.run(published.query())
+        asyncio.run(published.asset.query())

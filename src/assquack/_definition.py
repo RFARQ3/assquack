@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Generic, ParamSpec, TypeAlias, TypeVar
 
-from assquack._asset import AssquackAsset
-from assquack._callable import AssquackCallable
+import duckdb
+
 from assquack._config import AssquackConfig
 from assquack._options import AssetMode as AssetMode
 from assquack._options import ExportSpec, Unset, validate_options
+from assquack._pipeline import run_pipeline
 from assquack._request import AssquackRequest, resolve_request
+from assquack._result import AssquackResult
 from assquack._templates import AssetTemplateFormatter
 
 P = ParamSpec("P")
@@ -25,6 +27,7 @@ AssetFunction: TypeAlias = (
 class _AssetTemplates:
     export: str | ExportSpec | None
     name: str | None
+    operation_name: str | None
     table: str
 
 
@@ -36,6 +39,7 @@ class AssquackDefinition(Generic[P, AssetReturn]):
     table: str
     export: str | ExportSpec | None = None
     name: str | None = None
+    operation_name: str | None = None
     mode: AssetMode = "replace"
     bound_arguments: Mapping[str, Any] = field(default_factory=dict[str, Any])
     prefer_cache: bool = False
@@ -53,6 +57,7 @@ class AssquackDefinition(Generic[P, AssetReturn]):
             templates = _AssetTemplates(
                 export=_copy_export(self.export),
                 name=self.name,
+                operation_name=self.operation_name,
                 table=self.table,
             )
             object.__setattr__(self, "_templates", templates)
@@ -77,16 +82,36 @@ class AssquackDefinition(Generic[P, AssetReturn]):
             formatter.format(templates.table, allow_partial=True),
         )
 
+        object.__setattr__(
+            self,
+            "operation_name",
+            formatter.format(templates.operation_name, allow_partial=True)
+            if templates.operation_name is not None
+            else self.name,
+        )
+
+    async def query(
+        self,
+        sql: str | None = None,
+        params: Sequence[object] | Mapping[str, object] | None = None,
+        *,
+        assquack_config: AssquackConfig | None = None,
+    ) -> duckdb.DuckDBPyRelation:
+        """Resolve bound inputs and refresh stale data before reading the dataset."""
+        result = await self.cache_first(self.cache_expiration)(
+            assquack_config=assquack_config
+        )
+        return await result.asset.query(sql, params)
+
     async def __call__(
         self,
         *args: P.args,
         assquack_config: AssquackConfig | None = None,  # pyright: ignore[reportGeneralTypeIssues]
         **kwargs: P.kwargs,
-    ) -> AssquackAsset:
+    ) -> AssquackResult:
         """Bind current arguments and configuration when execution starts."""
-        return await AssquackCallable(self)(
-            *args, assquack_config=assquack_config, **kwargs
-        )
+        request = self.request(args, kwargs, config=assquack_config)
+        return await run_pipeline(request)
 
     def cache_first(
         self,
@@ -109,6 +134,7 @@ class AssquackDefinition(Generic[P, AssetReturn]):
         table: str | Unset = Unset.VALUE,
         mode: AssetMode | Unset = Unset.VALUE,
         name: str | None | Unset = Unset.VALUE,
+        operation_name: str | None | Unset = Unset.VALUE,
         export: str | ExportSpec | None | Unset = Unset.VALUE,
         cache_expiration: timedelta | None | Unset = Unset.VALUE,
         config: AssquackConfig | None | Unset = Unset.VALUE,
@@ -120,6 +146,9 @@ class AssquackDefinition(Generic[P, AssetReturn]):
         updated_templates = _AssetTemplates(
             table=templates.table if isinstance(table, Unset) else table,
             name=templates.name if isinstance(name, Unset) else name,
+            operation_name=templates.operation_name
+            if isinstance(operation_name, Unset)
+            else operation_name,
             export=_copy_export(
                 templates.export if isinstance(export, Unset) else export
             ),
@@ -171,6 +200,7 @@ class AssquackDefinition(Generic[P, AssetReturn]):
             keyword_arguments=bound.kwargs,
             table_template=self._templates.table,
             name_template=self._templates.name,
+            operation_name_template=self._templates.operation_name,
             export_template=self._templates.export,
             mode=self.mode,
             config=config or self.config or AssquackConfig(),

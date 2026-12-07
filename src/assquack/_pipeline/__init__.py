@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import ExitStack
 
+from assquack._artifact import AssquackArtifact
 from assquack._asset import AssquackAsset
 from assquack._pipeline.export import export
 from assquack._pipeline.materialize import materialize
@@ -12,13 +13,14 @@ from assquack._pipeline.publish import publish
 from assquack._pipeline.resolve import resolve
 from assquack._pipeline.stage import stage
 from assquack._request import AssquackRequest
+from assquack._result import AssquackResult
 from assquack._run import ACTIVE_RUNS, AssquackRun
 from assquack._storage.database import CONNECTION_LOCK
 
 _LOGGER = logging.getLogger(__name__)
 
 
-async def run_pipeline(request: AssquackRequest) -> AssquackAsset:
+async def run_pipeline(request: AssquackRequest) -> AssquackResult:
     """Run each stage and record export progress, the outcome and any failure.
 
     The work helpers do not manage invocation outcomes. Publication and its success
@@ -69,12 +71,17 @@ async def run_pipeline(request: AssquackRequest) -> AssquackAsset:
                 run.fail(None, error)
                 raise
 
-        return AssquackAsset(
-            store=run.storage,
-            table=run.request.table,
-            cached=run.cached is not None,
-            incoming_artifact=run.artifact if run.cached is None else None,
-        )
+            manifest = run.storage.manifest(run.request.table)
+            assert manifest is not None
+            return AssquackResult(
+                asset=AssquackAsset(
+                    run.storage, run.request.table, manifest.asset_name
+                ),
+                manifest=manifest,
+                incoming_artifact=run.artifact
+                if run.cached is None
+                else AssquackArtifact(cached=True),
+            )
     finally:
         cleanup(run)
         try:
@@ -96,7 +103,7 @@ async def run_pipeline(request: AssquackRequest) -> AssquackAsset:
 
 
 def cleanup(run: AssquackRun) -> None:
-    """Drop the candidate table and prune fragments after the run's outcome is known."""
+    """Apply staging and fragment retention after the run's outcome is known."""
     if run.store is None:
         return
     try:

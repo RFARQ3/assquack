@@ -126,6 +126,6 @@ def test_asset_config_selects_writes_without_switching_native_reads(tmp_path):
         return duckdb.query("SELECT id FROM input")
 
     result = asyncio.run(output())
-    assert asyncio.run(result.query()).project("id").fetchone() == (7,)
+    assert asyncio.run(result.asset.query()).project("id").fetchone() == (7,)
     assert duckdb.query("SELECT id FROM second.main.output").fetchone() == (7,)
     assert duckdb.query("SELECT current_database()").fetchone() == ("first",)

@@ -29,10 +29,12 @@ def resolve(
     request = run.request
     run.log("Asset resolved; checking publication cache")
     with run.storage.connection() as connection:
+        run.storage.check_asset_name(request.table, request.asset_name)
         run.storage.save_request(
             RequestRecord(
                 request.request_id,
-                request.definition_name,
+                request.asset_name,
+                request.operation_name,
                 request.definition_signature,
                 request.table.schema_name,
                 request.table.table_name,
@@ -80,7 +82,7 @@ def resolve(
             )
     outputs = resolve_exports(
         request.export,
-        request.definition_name,
+        request.asset_name,
         run.config.export_destination if request.export is not None else None,
     )
     run.export_targets = resources.enter_context(outputs)

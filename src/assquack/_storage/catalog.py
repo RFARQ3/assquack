@@ -14,7 +14,8 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
         f"""
         CREATE TABLE IF NOT EXISTS {prefix}.assquack_meta.requests (
             request_id VARCHAR PRIMARY KEY,
-            definition_name VARCHAR NOT NULL,
+            asset_name VARCHAR NOT NULL,
+            operation_name VARCHAR NOT NULL,
             definition_signature VARCHAR,
             schema_name VARCHAR NOT NULL,
             table_name VARCHAR NOT NULL,
@@ -29,6 +30,8 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
         CREATE TABLE IF NOT EXISTS {prefix}.assquack_meta.runs (
             run_id VARCHAR PRIMARY KEY,
             request_id VARCHAR NOT NULL,
+            asset_name VARCHAR NOT NULL,
+            operation_name VARCHAR NOT NULL,
             status VARCHAR NOT NULL,
             runtime TIMESTAMPTZ NOT NULL,
             materialized_at TIMESTAMPTZ,
@@ -37,6 +40,8 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
             published_row_count BIGINT,
             error VARCHAR,
             fragments_owned BOOLEAN DEFAULT true,
+            fragments_pruned BOOLEAN DEFAULT false,
+            staging_pruned BOOLEAN DEFAULT false,
             config JSON,
             schema_name VARCHAR,
             table_name VARCHAR,
@@ -77,6 +82,10 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
     }
     required = {
         "request_id",
+        "asset_name",
+        "operation_name",
+        "fragments_pruned",
+        "staging_pruned",
         "incoming_row_count",
         "published_row_count",
         "config",
@@ -99,6 +108,7 @@ def bootstrap_database(connection: duckdb.DuckDBPyConnection, catalog: str) -> N
             schema_name VARCHAR NOT NULL,
             table_name VARCHAR NOT NULL,
             run_id VARCHAR NOT NULL,
+            asset_name VARCHAR NOT NULL,
             PRIMARY KEY (schema_name, table_name)
         )
     """)

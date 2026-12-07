@@ -26,7 +26,8 @@ class AssquackRequest:
     keyword_arguments: Mapping[str, Any]
     config: AssquackConfig
     request_id: str
-    definition_name: str
+    asset_name: str
+    operation_name: str
     definition_signature: str
     table: TableReference
     export: str | Mapping[str, str] | None
@@ -46,6 +47,7 @@ def resolve_request(
     table_template: str,
     name_template: str | None,
     export_template: str | ExportSpec | None,
+    operation_name_template: str | None = None,
     mode: AssetMode,
     config: AssquackConfig,
     use_cache: bool,
@@ -55,9 +57,16 @@ def resolve_request(
     validate_options(table_template, mode, cache_expiration)
     signature = inspect.signature(fn)
     bound = signature.bind(*arguments, **keyword_arguments)
+    bound.apply_defaults()
     formatter = AssetTemplateFormatter(bound.args, bound)
     name = formatter.format(name_template or table_template)
     table_name = formatter.format(table_template)
+    table = resolve_table(table_name, name)
+    operation_name = (
+        formatter.format(operation_name_template)
+        if operation_name_template is not None
+        else name
+    )
     export = export_template
     if isinstance(export, str):
         export = formatter.format(export)
@@ -67,6 +76,11 @@ def resolve_request(
         {
             "function": f"{fn.__module__}.{fn.__qualname__}",
             "name": name,
+            "operation_name": operation_name,
+            "database_path": str(config.resolved_database_path.resolve()),
+            "schema_name": table.schema_name.lower(),
+            "table_name": table.table_name.lower(),
+            "mode": mode,
             "arguments": bound.arguments,
         },
         default=repr,
@@ -80,8 +94,9 @@ def resolve_request(
         config,
         hashlib.sha256(identity.encode()).hexdigest(),
         name,
+        operation_name,
         str(signature),
-        resolve_table(table_name, name),
+        table,
         export,
         mode,
         use_cache,
@@ -89,13 +104,13 @@ def resolve_request(
     )
 
 
-def resolve_table(table_name: str, definition_name: str) -> TableReference:
+def resolve_table(table_name: str, asset_name: str) -> TableReference:
     validate_table(table_name)
     if "." in table_name:
         schema, table = table_name.split(".", maxsplit=1)
     else:
         warnings.warn(
-            f"Asset {definition_name!r} does not define a DuckDB schema; using 'main'. "
+            f"Asset {asset_name!r} does not define a DuckDB schema; using 'main'. "
             "Set table='schema.table' to define one explicitly.",
             MissingAssetSchemaWarning,
             stacklevel=3,

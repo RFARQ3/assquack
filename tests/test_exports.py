@@ -20,7 +20,9 @@ def test_disabled_exports_allow_cache_and_manual_export(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM assquack_meta.exports").fetchone() == (
             0,
         )
-    assert result.export("parquet") == str(tmp_path / "exports/main.groups.parquet")
+    assert result.asset.export("parquet") == str(
+        tmp_path / "exports/main.groups.parquet"
+    )
 
 
 def test_changed_destination_exports_cached_table_in_all_formats(
@@ -68,7 +70,9 @@ def test_changed_destination_exports_cached_table_in_all_formats(
         assert db.execute("SELECT count(*) FROM assquack_meta.exports").fetchone() == (
             6,
         )
-    assert result.export("manual.parquet") == str(tmp_path / "exports/manual.parquet")
+    assert result.asset.export("manual.parquet") == str(
+        tmp_path / "exports/manual.parquet"
+    )
     assert not (tmp_path / "a/manual.parquet").exists()
     assert not (tmp_path / "b/manual.parquet").exists()
 

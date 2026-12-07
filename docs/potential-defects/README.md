@@ -1,0 +1,16 @@
+# Potential defects
+
+Deferred concerns awaiting investigation or a product decision. Inclusion does
+not establish a confirmed bug or authorise implementation. These items do not
+block the asset-model refactor.
+
+| Concern | Status |
+| --- | --- |
+| [Nested definition cache identity](nested-definition-cache-identity.md) | Deferred; verify across Python processes. |
+| [Cached data after function code changes](code-change-cache-invalidation.md) | Deferred; decide intended invalidation behaviour. |
+| [Run ID collision from identical start timestamps](run-id-timestamp-collision.md) | Deferred; assess execution uniqueness requirements. |
+
+## Related Docs
+
+- [Documentation index](../README.md)
+- [Asset-model feedback](../reviews/2026-12-03-asset-model-feedback.md)

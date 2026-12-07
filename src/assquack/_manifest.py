@@ -8,7 +8,7 @@ from assquack._storage.tables import TableReference
 
 
 @dataclass(frozen=True, slots=True)
-class AssquackExportRecord:
+class ExportRecord:
     export_id: str
     uri: str
     resolved_uri: str
@@ -25,7 +25,8 @@ class AssquackManifest:
     table: TableReference
     run_id: str
     request_id: str
-    definition_name: str
-    materialized_at: datetime
+    asset_name: str
+    operation_name: str
+    last_updated_at: datetime
     published_row_count: int
-    exports: tuple[AssquackExportRecord, ...] = ()
+    exports: tuple[ExportRecord, ...] = ()

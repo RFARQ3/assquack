@@ -119,9 +119,9 @@ erDiagram
   RUNS ||--o{ ASSETS : publishes
 ```
 
-`requests` stores execution identities derived from the producer, resolved name
-and arguments. `assets` maps each maintained schema/table to its current publishing
-run. `runs` records attempts, destination, configuration and incoming/published
+`requests` stores execution identities derived from the function, defaulted
+arguments, resolved database/schema/table, asset name, operation name and mode.
+`assets` registers each dataset's stable name and current publishing run. `runs` records attempts, destination, configuration and incoming/published
 counts. `exports` records successful external writes against the publishing run.
 There is no manifest table: `AssquackStore.manifest()` assembles an
 `AssquackManifest` from these records. See [asset concepts](asset-concepts.md).
@@ -139,7 +139,8 @@ The following omits only the configured database qualifier:
 ```sql
 CREATE TABLE IF NOT EXISTS assquack_meta.requests (
     request_id VARCHAR PRIMARY KEY,
-    definition_name VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
+    operation_name VARCHAR NOT NULL,
     definition_signature VARCHAR,
     schema_name VARCHAR NOT NULL,
     table_name VARCHAR NOT NULL,
@@ -151,6 +152,8 @@ CREATE TABLE IF NOT EXISTS assquack_meta.requests (
 CREATE TABLE IF NOT EXISTS assquack_meta.runs (
     run_id VARCHAR PRIMARY KEY,
     request_id VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
+    operation_name VARCHAR NOT NULL,
     status VARCHAR NOT NULL,
     runtime TIMESTAMPTZ NOT NULL,
     materialized_at TIMESTAMPTZ,
@@ -159,6 +162,8 @@ CREATE TABLE IF NOT EXISTS assquack_meta.runs (
     published_row_count BIGINT,
     error VARCHAR,
     fragments_owned BOOLEAN DEFAULT true,
+    fragments_pruned BOOLEAN DEFAULT false,
+    staging_pruned BOOLEAN DEFAULT false,
     config JSON,
     schema_name VARCHAR,
     table_name VARCHAR,
@@ -190,9 +195,15 @@ CREATE TABLE IF NOT EXISTS assquack_meta.assets (
     schema_name VARCHAR NOT NULL,
     table_name VARCHAR NOT NULL,
     run_id VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
     PRIMARY KEY (schema_name, table_name)
 );
 ```
+
+`runs.fragments_pruned` records successful fragment cleanup so already-cleaned
+runs are not repeatedly selected. `runs.staging_pruned` records successful staging
+cleanup and determines artifact query expiry. Queries use only retained staging,
+even if diagnostic fragments remain. Original run metadata remains available.
 
 ### Run stages and current publications
 
@@ -273,13 +284,13 @@ after the candidate is ready to commit.
 
 Inferred types are preserved, including `JSON` for heterogeneous columns.
 Future explicit `VARIANT` payload retention is separate from this inference policy.
-Fragment retention defaults to the latest successful run and latest three failed
-runs per destination table, shared across all request identities writing to it.
-Both counts are [configurable](configuration.md#fragment-retention). Each run
+Retention defaults to one successful and three failed staging tables, and zero
+successful and three failed fragment sets per destination table, shared across
+request identities. All four counts are [configurable](configuration.md#fragment-retention). Each run
 records `schema_name`, `table_name` and a nested `config` JSON snapshot in
 `assquack_meta.runs`. Cleanup reads the original fragment directory from
 `config.ingestion.fragment_directory`. Changing an asset's configuration does not
-redirect cleanup of its earlier runs. Candidate tables are dropped after publication.
+redirect cleanup of its earlier runs. Run-specific staging follows its own retention allowance.
 
 The snapshot stores the selected configuration when the run starts. Home, database,
 fragment and temporary storage paths are saved as absolute paths, including their

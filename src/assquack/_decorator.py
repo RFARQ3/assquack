@@ -13,6 +13,7 @@ def asset(
     *,
     mode: AssetMode = "replace",
     name: str | None = None,
+    operation_name: str | None = None,
     export: str | ExportSpec | None = None,
     cache_expiration: timedelta | None = None,
     config: AssquackConfig | None = None,
@@ -28,6 +29,7 @@ def asset(
             fn=fn,
             export=export,
             name=name,
+            operation_name=operation_name,
             table=table,
             mode=mode,
             prefer_cache=cache_expiration is not None

@@ -30,8 +30,8 @@ changing asset definitions.
 ## `@asset`
 
 `@asset` decorates a Python function and returns an `AssquackDefinition` definition.
-Calling the definition creates a coroutine; awaiting it returns an `AssquackAsset`.
-See [asset concepts](asset-concepts.md) for the ten object boundaries.
+Calling the definition creates a coroutine; awaiting it returns an `AssquackResult`.
+See [asset concepts](asset-concepts.md) for the object boundaries and naming rule.
 
 The required table-first signature implements the 28 October 2026 clarification
 and supersedes the positional-export API. See the
@@ -47,7 +47,7 @@ async def orders():
 
 The first positional argument is the DuckDB schema/table name. It can instead be
 written explicitly as `table="sales.orders"`. The remaining arguments are
-keyword-only, ordered `mode`, `name`, `export`, then `cache_expiration` and `config`. Database-file
+keyword-only, ordered `mode`, `name`, `operation_name`, `export`, then `cache_expiration` and `config`. Database-file
 placement remains configuration-level. Table is required: omission raises
 `TypeError`; `None`, empty, and blank table names are rejected before
 materialization. Explicit table templates remain supported. Keyword arguments
@@ -73,6 +73,7 @@ asset(
     *,
     mode: AssetMode = "replace",
     name: str | None = None,
+    operation_name: str | None = None,
     export: str | ExportSpec | None = None,
     cache_expiration: timedelta | None = None,
     config: AssquackConfig | None = None,
@@ -84,27 +85,28 @@ placement must remain configuration-level rather than a decorator argument.
 
 ### Multiple assets writing to the same table
 
-**Assquack allows multiple assets to write to the same table. The last successful
-publication replaces the entire table, including data published by another asset.**
-Different asset names or arguments do not create separate copies of that table.
+Several functions may update the same dataset, but must declare the same asset
+`name`. Give them different `operation_name` values when their work needs to be
+distinguished. A conflicting asset name raises `AssetNameConflictError` before
+function execution; the error identifies the registered name and suggests using
+`operation_name`.
 
-For example, if asset A publishes to `sales.orders` and asset B then publishes to
-the same table in the same database, the table contains B's data. A's data is not
-merged with B's. For sequential calls, publication follows execution order. For
-concurrent calls, starting first does not guarantee publishing first: whichever
-run successfully publishes last supplies the table. Database writes are serialized
-within one process; separate writer processes are unsupported. See
-[concurrency](storage-model.md#concurrency).
+With replace mode, the last successful publication replaces the whole table.
+Arguments and operation names do not create separate copies. For concurrent
+calls, starting first does not guarantee publishing first. Database writes are
+serialized within one process; separate writer processes are unsupported.
+See [concurrency](storage-model.md#concurrency).
 
-Fragment retention is also shared by that table. By default, after both runs
-finish and cleanup succeeds, only B's successful-run fragments remain. A does not
-keep a separate successful fragment set because it has a different request identity.
-The three failed-run allowance is shared too. Increasing the
-[retention counts](configuration.md#fragment-retention) keeps more fragment history;
-it does not keep additional versions of the published table.
+Retention is shared across requests writing to that database, schema and table.
+Defaults retain one successful staging table, three failed staging tables,
+zero successful fragment sets and three failed fragment sets. Use different
+destination tables when outputs must remain independently available.
 
-Use different destination tables when both assets' outputs need to remain
-available independently.
+Request identity includes the resolved database path, schema/table, asset name,
+operation name, function module/qualified name, defaulted arguments and write
+mode. Retention, memory limits, TTL and export placement are excluded. Separate
+config objects pointing to the same destination do not inherently create different
+identities. Run identity combines request identity with its start timestamp.
 
 ## Export Aliases
 
@@ -163,6 +165,7 @@ materialization mode defaults to `replace`. Developers can set:
 
 - `name=` is the stable logical asset name used in manifests, metadata, and
   derived default export paths.
+- `operation_name=` optionally names this update operation; it defaults to the resolved asset name.
 - `table=` is the stable DuckDB schema/table target exposed for querying.
 - `mode=` selects the materialization strategy. The default is `replace`.
 
@@ -185,43 +188,56 @@ and export base URI belong to Assquack configuration and deployment.
 
 ## Calling Assets
 
-Calling a decorated definition executes the materialization lifecycle and must be
-awaited: `result = await orders()`. The wrapped producer may be synchronous or
-asynchronous; a successful awaited call returns an `AssquackAsset`.
+Await a decorated call: `result = await orders()`. Its `AssquackResult` contains:
 
-`AssquackAsset` represents the latest materialized table for that asset and
-should provide:
+- `asset`: current maintained dataset, with `query()`, `to_df()`, `exists()` and `export()`.
+- `manifest`: fixed publication metadata snapshot for this call.
+- `run_id`: property returning that fixed manifest's run ID.
+- `incoming_artifact`: always an `AssquackArtifact`; this execution's input, or
+  an empty artifact with `cached=True` on a cache hit.
+- `cached`: whether the call reused a valid publication.
 
-- `.query(sql=None, params=None)` to query the result table.
-- `.to_df()` to collect results into a pandas DataFrame where pandas is
-  available.
-- `.export(destination)` to write to a string path or an `ExportDestination`,
-  returning one URI string or an ordered list. Filesystem destinations support
-  Parquet, CSV and JSON. See [manual exports](exports.md#manual-exports).
-- `.exists()` to check whether the latest successful materialization is
-  available.
+`result.asset.manifest` loads the latest publication. A later update changes
+that live lookup, while `result.manifest` and `result.run_id` remain fixed.
+The snapshot does not freeze the dataset's rows. Use `result.asset.store.config`
+for configuration and `result.asset.name` for the registered dataset name.
 
-The asset is a handle to the maintained table. Its manifest contains the current
-publication; its optional incoming artifact contains that invocation's raw evidence.
+`result.asset.exists()` internally checks both physical table presence and whether
+the current registered publishing run succeeded. It follows the live dataset, not
+the result's fixed run ID. Successful empty tables are valid. A failed update can
+leave the previous successful dataset available; failed exports do not undo
+publication. There is no separate public publication-success method.
 
 ## Querying
 
-Execute a definition first, then query the returned asset. Definitions do not
-provide `.query()` or `.exists()`. `AssquackAsset.query()` and `duckdb.query()`
-read existing data without invoking the producer. The asset's `.manifest` loads
-the current publication and its exports; `.exists()` checks table availability,
-not whether a particular request would hit the cache.
+`await orders.query(...)` resolves the definition and uses a matching current
+publication under its cache policy, refreshing missing or expired data before
+querying. Bind function arguments with `.with_arguments(...)` first. Without a
+TTL, this convenience permits unlimited reuse; zero TTL forces refresh.
+
+`await result.asset.query(...)` and `duckdb.query(...)` read existing data without
+running the function. Definitions do not provide an `exists()` method.
 
 ```python
-published = await orders.cache_first()()
-relation = await published.query("SELECT count(*)")
+relation = await orders.query("SELECT count(*)")
+result = await orders()
+current_rows = await result.asset.query()
+original_run = result.run_id
+latest_run = result.asset.manifest.run_id
 ```
 
-The asset refers to the current table. Its manifest can change when another
-request publishes to that destination. Save `manifest = published.manifest` when
-you need a record of the publication at that moment. `incoming_artifact` describes
-only the incoming data from the call that returned this handle; it is `None` on a
-cache hit. Fragment retention still controls how long that data can be queried.
+Incoming artifacts expose fixed `run_id` and `row_count` metadata. Their queries
+read only their retained typed staging table. Staging removed by retention raises
+`ArtifactExpiredError`, even if diagnostic fragments remain. There is no fragment
+fallback or repeated inference. Empty inputs query their real empty staging table;
+unstaged artifacts must be staged first. Holding the object does not extend its lifetime.
+
+A cache-hit artifact has `cached=True` and no run ID, store, staging table or
+fragments. Its `query()` returns `None` immediately, without database or file
+access. `result.run_id` still identifies the reused publication. The query return
+type is `duckdb.DuckDBPyRelation | None`; real artifacts continue to query only
+retained staging. Supplying the cached artifact as input contributes no rows;
+supplying the whole cached result reads its maintained asset.
 
 ### FROM-first result queries
 
@@ -230,7 +246,7 @@ Callers omit the source `FROM` clause:
 
 ```python
 published = await orders()
-await published.query("SELECT count(*)")
+await published.asset.query("SELECT count(*)")
 ```
 
 Assquack supplies `FROM "database"."schema"."table"` using the result's known
@@ -258,7 +274,7 @@ See the [decision and implementation status](epics/01-mvp/07-default-connection.
 ## General database queries
 
 Use synchronous `duckdb.query(sql, params=...)` for general SQL. It and
-`await asset.query(...)` / `await result.query(...)` return native
+`await definition.query(...)` / `await result.asset.query(...)` return native
 `duckdb.DuckDBPyRelation` objects on the default connection. There is no public
 `assquack.query` or `assquack.use_config` API.
 
@@ -298,8 +314,8 @@ import duckdb
 
 employee_data = await employee_asset()
 department_data = await department_asset()
-employees = await employee_data.query()
-departments = await department_data.query()
+employees = await employee_data.asset.query()
+departments = await department_data.asset.query()
 joined = duckdb.query(
     "SELECT e.id, d.name FROM employees e "
     "JOIN departments d ON e.department_id = d.id"
@@ -321,7 +337,7 @@ requires an Assquack-specific wrapper or mandatory lint configuration.
 
 ### Results and lifetime
 
-Results are lazy, not frozen snapshots. After a table replacement a retained
+DuckDB query relations are lazy, not frozen snapshots. After a table replacement a retained
 relation can read new rows or fail if its bound schema is no longer compatible.
 No root query refresh or explicit cleanup is required. Results remain usable
 after subsequent queries and asset executions.
@@ -355,7 +371,7 @@ default.
 
 `.cache_first()` returns an asset callable that prefers the latest valid cached
 materialization. If metadata says the cache is valid and the current table still
-exists, the callable returns an `AssquackAsset` without rematerializing the
+exists, the callable returns an `AssquackResult` with `cached=True` without rematerializing the
 wrapped function.
 
 Fluent overrides return a new definition without changing the decorated asset:
@@ -413,11 +429,11 @@ Asset functions may return or yield batches. Supported inputs are:
 - pandas DataFrames;
 - Arrow Tables and RecordBatches;
 - DuckDB relations owned by the default connection;
-- `AssquackAsset` table references, `AssquackDefinition` definitions and
+- `AssquackResult` values (read through `.asset`), `AssquackAsset` table references, `AssquackDefinition` definitions and
   `AssquackArtifact` inputs (raw inputs are consumed; completed artifacts are read).
 
 Asset authors must decode HTTP responses before returning their JSON data.
-Results read their materialized table directly; assets execute with their normal
+Results and assets read the maintained table directly; definitions execute with their normal
 cache preference and the calling asset's configuration. Mixed sync/async yields
 are supported, and empty inputs produce no fragments.
 
@@ -445,7 +461,7 @@ Assets accept a default
 arguments at every execution call.
 
 `with_options()` accepts the same settings as the decorator: `table`,
-`mode`, `name`, `export`, `cache_expiration`, and `config`. It returns a new asset,
+`mode`, `name`, `operation_name`, `export`, `cache_expiration`, and `config`. It returns a new asset,
 preserving its function, bound arguments, and unspecified settings. The original
 asset remains unchanged. Neither configuration nor binding executes the asset.
 A separate `with_config()` convenience method is not part of this goal.
@@ -455,7 +471,7 @@ The distinction is what each setting controls:
 | Category | Settings |
 | --- | --- |
 | Execution config | Home, database path, DuckDB resources, fragment settings, export destination |
-| Asset options | Table, mode, name, cache expiration, export path/format, attached config |
+| Asset options | Table, mode, name, operation name, cache expiration, export path/format, attached config |
 | Function arguments | Inputs to the wrapped function, bound through `with_arguments()` |
 
 Config supplies export destination bases; the asset's export option supplies its

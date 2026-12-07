@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import duckdb
 import pytest
 
-from assquack import AssquackConfig, asset
+from assquack import AssquackConfig, RetentionPolicy, asset
 from assquack._storage.fragment_writer import fragment_run_directory
 from database_helpers import inspect_database
 
@@ -35,7 +35,15 @@ def test_run_identity_matches_known_md5_digest(tmp_path: Path, run_clock: Mock) 
     def orders():
         return [{"id": 1}]
 
-    run = AssquackRun(orders.request((), {}, config=AssquackConfig(home=tmp_path)))
+    run = AssquackRun(
+        orders.request(
+            (),
+            {},
+            config=AssquackConfig(
+                retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+            ),
+        )
+    )
     run.request = replace(run.request, request_id="asset-123")
     run.identify()
     # MD5 of UTF-8 "asset-123:2026-10-22T01:02:03.456789+00:00".
@@ -50,19 +58,24 @@ def test_run_identity_matches_persisted_runtime_and_fragments(
         return [{"id": 1}]
 
     config = AssquackConfig(
-        home=tmp_path / "first", attachment_name=(tmp_path / "first").name
+        retention=RetentionPolicy(successful_fragment_runs=1),
+        home=tmp_path / "first",
+        attachment_name=(tmp_path / "first").name,
     )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     repeated = asyncio.run(
         orders(
             assquack_config=AssquackConfig(
-                home=tmp_path / "repeat", attachment_name=(tmp_path / "repeat").name
+                retention=RetentionPolicy(successful_fragment_runs=1),
+                home=tmp_path / "repeat",
+                attachment_name=(tmp_path / "repeat").name,
             )
         )
     )
     repeated_manifest = repeated.manifest
-    assert repeated_manifest.run_id == first_manifest.run_id
+    assert repeated_manifest.run_id != first_manifest.run_id
+    assert repeated_manifest.request_id != first_manifest.request_id
     assert (
         first_manifest.run_id
         == hashlib.md5(
@@ -125,7 +138,9 @@ def test_duplicate_identity_preserves_existing_run(
             raise RuntimeError("synthetic failure")
         return [{"id": calls}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     if failed:
         with pytest.raises(RuntimeError, match="synthetic failure"):
             asyncio.run(orders(assquack_config=config))
@@ -185,7 +200,9 @@ def test_existing_fragment_directory_is_never_overwritten(
         calls += 1
         return [{"id": calls}]
 
-    config = AssquackConfig(home=tmp_path)
+    config = AssquackConfig(
+        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    )
     first = asyncio.run(orders(assquack_config=config))
     first_manifest = first.manifest
     run_clock.now.return_value += timedelta(microseconds=1)

@@ -4,7 +4,7 @@ import pytest
 from pydantic import SecretStr
 
 from assquack import FileSystemDestination
-from assquack._errors import ConfigurationError, ExportError
+from assquack._errors import ConfigurationError
 from assquack._exports.authentication.azure import CredentialChainAuth, SasAuth
 from assquack._exports.authentication.credentials import (
     has_required_inputs,
@@ -133,15 +133,17 @@ def test_failed_chain_authentication_never_attempts_sas(method, environment):
         base_uri="abfss://exampleaccount.dfs.core.windows.net/lake", auth=method
     )
     environment.update({**CHAIN, **SAS})
-    target = destination.resolve("orders.parquet", definition_name="orders")[0]
+    target = destination.resolve("orders.parquet", asset_name="orders")[0]
     connection = MagicMock()
+
+    failure = RuntimeError("sig=synthetic-sensitive")
 
     def execute(sql, parameters=None):
         if sql.startswith("CREATE TEMPORARY SECRET"):
-            raise RuntimeError("sig=synthetic-sensitive")
+            raise failure
 
     connection.execute.side_effect = execute
-    with pytest.raises(ExportError) as caught:
+    with pytest.raises(RuntimeError) as caught:
         destination.export(connection, TableReference("main", "orders"), target)
     registrations = [
         call
@@ -150,7 +152,7 @@ def test_failed_chain_authentication_never_attempts_sas(method, environment):
     ]
     assert len(registrations) == 1
     assert "PROVIDER credential_chain" in registrations[0].args[0]
-    assert "synthetic-sensitive" not in str(caught.value)
+    assert caught.value is failure
     assert destination._resolved is None
 
 

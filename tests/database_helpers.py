@@ -32,4 +32,6 @@ def stored_asset(definition, config=None):
     from assquack import AssquackAsset, AssquackStore
 
     request = definition.request((), {}, config=config)
-    return AssquackAsset(AssquackStore(request.config), request.table)
+    return AssquackAsset(
+        AssquackStore(request.config), request.table, request.asset_name
+    )

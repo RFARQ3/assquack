@@ -15,7 +15,8 @@ if TYPE_CHECKING:
 import duckdb
 
 from assquack._config import AssquackConfig
-from assquack._manifest import AssquackExportRecord, AssquackManifest
+from assquack._errors import AssetNameConflictError
+from assquack._manifest import AssquackManifest, ExportRecord
 from assquack._storage.database import database_catalog, database_operation, transaction
 from assquack._storage.records import FragmentRunRecord, RequestRecord
 from assquack._storage.sql import quote_identifier
@@ -89,38 +90,96 @@ class AssquackStore:
                 run_id,
                 duration_ms=duration_ms,
                 published_row_count=published_row_count,
-                incoming_row_count=artifact.incoming_row_count,
+                incoming_row_count=artifact.row_count,
             )
             self.record_publication(target, run_id)
             return published_row_count
 
     def cleanup(self, artifact: AssquackArtifact, table: TableReference) -> None:
-        from assquack._pipeline.stage import drop_shaped_staging
-        from assquack._storage.retention import prune_fragments
+        from assquack._storage.retention import prune_fragments, prune_staging
 
-        with self.connection() as connection:
-            if artifact.staging_table is not None:
-                try:
-                    drop_shaped_staging(connection, artifact.staging_table)
-                    artifact.staging_table = None
-                except Exception:
-                    _LOGGER.warning(
-                        "Could not drop staging for run %s",
-                        artifact.run_id,
-                        exc_info=True,
-                    )
-            prune_fragments(self, table, self.config.ingestion)
+        with self.connection():
+            prune_staging(self, table, self.config.retention)
+            prune_fragments(self, table, self.config.retention)
+
+    def check_asset_name(self, table: TableReference, name: str) -> None:
+        row = self._connection.execute(
+            f"SELECT asset_name FROM {self._schema}.assets "
+            "WHERE lower(schema_name) = lower(?) AND lower(table_name) = lower(?)",
+            [table.schema_name, table.table_name],
+        ).fetchone()
+        if row is not None and row[0] != name:
+            raise AssetNameConflictError(
+                f"Table '{table.schema_name}.{table.table_name}' "
+                "is registered as asset "
+                f"{row[0]!r}, but this definition specifies {name!r}. "
+                f"To name a different operation, use name={row[0]!r}, "
+                f"operation_name={name!r}."
+            )
+
+    def artifact_expired(self, run_id: str) -> bool:
+        row = self._connection.execute(
+            f"SELECT staging_pruned FROM {self._schema}.runs WHERE run_id = ?",
+            [run_id],
+        ).fetchone()
+        return bool(row and row[0])
+
+    def mark_fragments_pruned(self, run_id: str) -> None:
+        self._connection.execute(
+            f"UPDATE {self._schema}.runs SET fragments_pruned = true WHERE run_id = ?",
+            [run_id],
+        )
+
+    def prune_staging(
+        self, table: TableReference, successful_runs: int, failed_runs: int
+    ) -> None:
+        # Only existing staging tables count; failures before staging consume no slot.
+        rows = self._connection.execute(
+            f"""
+            SELECT run_id FROM (
+                SELECT r.run_id, r.status, row_number() OVER (
+                    PARTITION BY r.status
+                    ORDER BY CASE WHEN r.status = 'success' THEN r.materialized_at
+                                  ELSE r.runtime END DESC, r.runtime DESC, r.run_id DESC
+                ) AS position
+                FROM {self._schema}.runs r
+                JOIN information_schema.tables t
+                  ON t.table_catalog = ? AND t.table_schema = 'assquack_stage'
+                 AND t.table_name = 'shaped_' || r.run_id
+                WHERE lower(r.schema_name) = lower(?) AND lower(r.table_name) = lower(?)
+                  AND r.status IN ('success', 'failed') AND r.outcome != 'running'
+            ) WHERE (status = 'success' AND position > ?)
+                 OR (status = 'failed' AND position > ?)
+            """,
+            [
+                self.catalog,
+                table.schema_name,
+                table.table_name,
+                successful_runs,
+                failed_runs,
+            ],
+        ).fetchall()
+        for (run_id,) in rows:
+            staging = TableReference("assquack_stage", f"shaped_{run_id}", self.catalog)
+            with self.transaction():
+                self._connection.execute(f"DROP TABLE {staging.sql}")
+                self._connection.execute(
+                    f"UPDATE {self._schema}.runs SET staging_pruned = true "
+                    "WHERE run_id = ?",
+                    [run_id],
+                )
 
     def save_request(self, asset: RequestRecord) -> None:
         self._connection.execute(
             f"""
             INSERT INTO {self._schema}.requests (
-                request_id, definition_name, definition_signature,
+                request_id, asset_name, operation_name, definition_signature,
                 schema_name, table_name,
                 materialization_mode
-            ) VALUES (?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (request_id) DO UPDATE SET
-                definition_name = excluded.definition_name,
+                asset_name = excluded.asset_name,
+                operation_name = excluded.operation_name,
                 definition_signature = excluded.definition_signature,
                 schema_name = excluded.schema_name,
                 table_name = excluded.table_name,
@@ -128,7 +187,8 @@ class AssquackStore:
             """,
             [
                 asset.request_id,
-                asset.definition_name,
+                asset.asset_name,
+                asset.operation_name,
                 asset.definition_signature,
                 asset.schema_name,
                 asset.table_name,
@@ -160,8 +220,9 @@ class AssquackStore:
             f"""
             INSERT INTO {self._schema}.runs (
                 run_id, request_id, status, runtime, fragments_owned,
-                schema_name, table_name, config
-            ) VALUES (?, ?, 'running', ?, false, ?, ?, ?)
+                schema_name, table_name, config, asset_name, operation_name
+            ) SELECT ?, ?, 'running', ?, false, ?, ?, ?, asset_name, operation_name
+              FROM {self._schema}.requests WHERE request_id = ?
             """,
             [
                 run_id,
@@ -170,6 +231,7 @@ class AssquackStore:
                 table.schema_name,
                 table.table_name,
                 json.dumps(snapshot),
+                request_id,
             ],
         )
 
@@ -208,7 +270,7 @@ class AssquackStore:
         with self.connection():
             row = self._connection.execute(
                 f"""
-                SELECT r.run_id, r.request_id, q.definition_name,
+                SELECT r.run_id, r.request_id, r.asset_name, r.operation_name,
                        CAST(r.materialized_at AS VARCHAR), r.published_row_count
                 FROM {self._schema}.assets a
                 JOIN {self._schema}.runs r ON r.run_id = a.run_id
@@ -232,10 +294,11 @@ class AssquackStore:
             row[0],
             row[1],
             row[2],
-            datetime.fromisoformat(row[3]),
-            row[4],
+            row[3],
+            datetime.fromisoformat(row[4]),
+            row[5],
             tuple(
-                AssquackExportRecord(
+                ExportRecord(
                     item[0],
                     item[1],
                     item[2],
@@ -251,10 +314,11 @@ class AssquackStore:
         self._connection.execute(
             f"""
             INSERT INTO {self._schema}.assets
-            VALUES (lower(?), lower(?), ?)
+            SELECT lower(?), lower(?), ?, asset_name FROM {self._schema}.runs
+            WHERE run_id = ?
             ON CONFLICT (schema_name, table_name) DO UPDATE SET run_id = excluded.run_id
             """,
-            [table.schema_name, table.table_name, run_id],
+            [table.schema_name, table.table_name, run_id, run_id],
         )
 
     def recover_interrupted_runs(
@@ -293,9 +357,9 @@ class AssquackStore:
         # Active runs do not count towards retention, even after publication.
         rows = self._connection.execute(
             f"""
-            SELECT run_id, request_id, definition_name,
+            SELECT run_id, request_id, asset_name,
                    config ->> '$.ingestion.fragment_directory' FROM (
-                SELECT r.run_id, r.request_id, a.definition_name, r.config,
+                SELECT r.run_id, r.request_id, a.asset_name, r.config,
                        r.status, row_number() OVER (
                     PARTITION BY r.status
                     ORDER BY CASE WHEN r.status = 'success' THEN r.materialized_at
@@ -306,6 +370,7 @@ class AssquackStore:
                 WHERE lower(r.schema_name) = lower(?) AND lower(r.table_name) = lower(?)
                     AND r.status IN ('success', 'failed')
                     AND r.outcome != 'running' AND r.fragments_owned
+                    AND NOT r.fragments_pruned
             )
             WHERE (status = 'success' AND position > ?)
                 OR (status = 'failed' AND position > ?)

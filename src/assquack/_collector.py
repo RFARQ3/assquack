@@ -32,7 +32,7 @@ class AssquackCollector:
         artifact.run_id = run_id
         artifact.directory = fragment_run_directory(
             store.config.resolved_fragment_directory,
-            request.definition_name,
+            request.asset_name,
             request.request_id,
             run_id,
         )
@@ -49,7 +49,7 @@ class AssquackCollector:
 
     async def collect(self, value: object) -> AssquackArtifact:
         """Persist incrementally; retain file references, not consumed data."""
-        self.artifact.incoming_row_count = await write_fragments(
+        self.artifact.row_count = await write_fragments(
             value, self.writer, self.store.config
         )
         self.artifact.fragments = self.writer.finish()

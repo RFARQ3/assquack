@@ -36,7 +36,7 @@ def test_manual_attachment_is_lazy_named_and_idempotent(tmp_path, monkeypatch):
     asyncio.run(employees())
     assert stored_asset(employees, equivalent).exists()
     queried_asset = asyncio.run(employees(assquack_config=equivalent))
-    assert asyncio.run((queried_asset).query()).project("id").fetchall() == [(1,)]
+    assert asyncio.run((queried_asset).asset.query()).project("id").fetchall() == [(1,)]
     assert asyncio.run(employees.cache_first()(assquack_config=equivalent)).cached
     assert database_catalog(config) == "people"
 
@@ -112,17 +112,17 @@ def test_nested_child_task_and_cross_database_native_join(tmp_path):
     @asset("reports.joined", config=work)
     async def joined():
         queried_asset = await employees()
-        employee_rows = await asyncio.create_task((queried_asset).query())
+        employee_rows = await asyncio.create_task((queried_asset).asset.query())
         queried_asset = await departments()
-        department_rows = await (queried_asset).query()  # noqa: F841
+        department_rows = await (queried_asset).asset.query()  # noqa: F841
         assert isinstance(employee_rows, duckdb.DuckDBPyRelation)
         return duckdb.query(
             "SELECT id, label FROM employee_rows JOIN department_rows USING(dept)"
         )
 
     result = asyncio.run(asyncio.wait_for(joined(), 5))
-    assert result.published_row_count == 1
-    assert asyncio.run(result.query("SELECT id, label")).fetchall() == [
+    assert result.manifest.published_row_count == 1
+    assert asyncio.run(result.asset.query("SELECT id, label")).fetchall() == [
         (1, "Engineering")
     ]
     assert duckdb.sql(
@@ -160,8 +160,8 @@ def test_cancelled_capture_preserves_other_publication_and_previous_table(tmp_pa
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert (await published.query("SELECT id")).fetchone() == (1,)
-        assert (await other_published.query("SELECT id")).fetchone() == (2,)
+        assert (await published.asset.query("SELECT id")).fetchone() == (1,)
+        assert (await other_published.asset.query("SELECT id")).fetchone() == (2,)
 
     asyncio.run(asyncio.wait_for(run(), 5))
     assert duckdb.sql(
@@ -236,7 +236,7 @@ def test_existing_native_attachment_preserves_actual_catalog_spelling(tmp_path):
     assert database_catalog(config) == "People"
     assert stored_asset(items).exists()
     queried_asset = asyncio.run(items())
-    assert asyncio.run((queried_asset).query("SELECT id")).fetchone() == (4,)
+    assert asyncio.run((queried_asset).asset.query("SELECT id")).fetchone() == (4,)
     assert duckdb.query("SELECT id FROM items").fetchone() == (4,)
 
 

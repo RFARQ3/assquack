@@ -77,7 +77,13 @@ the topic links that match the work in front of you.
 
 ## Implementation Tracking
 
-- [Asset model refactor scope](epics/04-asset-model/01-object-boundaries.md): proposed definitions, requests, callables, stores, manifests, artifacts, collectors and published assets.
+- [Potential defects](potential-defects/README.md): deferred concerns awaiting
+  investigation or a product decision, separate from committed implementation scope.
+
+- [Asset model branch feedback](reviews/2026-12-03-asset-model-feedback.md): author's
+  functional review decisions for `refactor/asset-model` against its parent.
+
+- [Asset model refactor scope](epics/04-asset-model/01-object-boundaries.md): implemented contracts for results, asset/operation names, identity, caching and retention; includes both refactor passes and validation.
 
 - [Destination table fragment retention](epics/03-fragment-retention/01-table-scoped-retention.md): proposed retention across identities, configurable success/failure counts and cleanup safeguards.
 

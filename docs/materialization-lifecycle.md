@@ -20,7 +20,7 @@ flowchart LR
   Stage --> Publish
   Publish --> Export
   Resolve -->|Cached publication| Export
-  Export --> Result[AssquackAsset]
+  Export --> Result[AssquackResult]
 ```
 
 An awaited asset call creates an `AssquackRequest` when execution starts. It binds
@@ -45,19 +45,26 @@ in its `ExitStack` until cleanup finishes.
 | Publish | Replace the asset table and update publication metadata atomically. | Publication `status=success`, timestamp, incoming count, measured final-table count and asset pointer. |
 | Export | Write requested files and record each completed export. | Export status: running, success, failed or skipped. |
 
-The callable delegates to the existing coordinator in `_pipeline/__init__.py`.
+`AssquackDefinition.__call__()` resolves the request and directly calls the existing
+`run_pipeline()` coordinator in `_pipeline/__init__.py`; there is no callable class.
 The store supplies storage operations, locks and the publication transaction. Its five numbered sections call the
 underlying work and catch that stage's failure. Exceptions retain their original
 traceback and are recorded with `failed_stage` and error details. Overall `outcome`
 records invocation completion separately from publication success. Publish's
-transaction is visible in the main function. Cleanup drops the candidate table
-and runs retention once at exit; cleanup errors cannot hide the original error.
+transaction is visible in the main function. Cleanup applies staging and fragment retention once at exit; cleanup errors cannot hide the original error.
 
 A cache hit still has an `AssquackRun`, but creates no new database run row.
 Materialize, Stage and Publish are skipped. Missing exports use the existing
 publication's run ID and timestamp, without renewing its TTL. The connection lock
 keeps the selected table stable through cache-hit exports. Fresh producer execution
 holds no database lock across an await.
+
+A cache-hit artifact has `cached=True` and no run ID, store, staging table or
+fragments. Its `query()` returns `None` immediately, without database or file
+access. `result.run_id` still identifies the reused publication. The query return
+type is `duckdb.DuckDBPyRelation | None`; real artifacts continue to query only
+retained staging. Supplying the cached artifact as input contributes no rows;
+supplying the whole cached result reads its maintained asset.
 
 ## Operational Logging
 
@@ -173,7 +180,7 @@ failed-run retention; it is never inference input. Retained native results stay
 usable after capture. See [general queries](developer-api.md#general-database-queries).
 
 Sync and async iterables dispatch each yielded item through its matching route,
-including mixed batches. An `AssquackAsset` reads its materialized table without
+including mixed batches. An `AssquackResult` is unwrapped to its asset. An `AssquackAsset` reads its maintained table without
 cache lookup or reexecution. An `AssquackDefinition` executes normally (including its
 cache preference), then follows the result route using the caller's configuration.
 Asset authors decode HTTP responses themselves; direct response handling is not
@@ -247,22 +254,24 @@ local diagnostic evidence subject to retention.
 
 ### Fragment retention and interrupted runs
 
-After each completed attempt, keep fragments from the latest successful run and
-latest three failed runs for the destination table by default. All asset names
-and arguments writing to the same database, schema and table share this allowance.
-Asset identity still controls caching and identifies the inputs used by each run.
-Publishing another asset to the table replaces its contents and makes the earlier
-successful run's fragments eligible for deletion under the default allowance.
-There is no separate successful-run allowance per asset. See
-[multiple assets writing to the same table](developer-api.md#multiple-assets-writing-to-the-same-table).
-Configure both counts through [ingestion settings](configuration.md#fragment-retention).
-Zero removes that category's fragments after completion. These limits count runs,
-not files or bytes.
+After each completed attempt, the default retention policy keeps one successful
+and three failed staging tables, and zero successful and three failed fragment
+sets. Requests writing to the same database, schema and table share each
+allowance. Failed staging is retainable only if created. Request identity still
+controls cache matching and identifies each run's inputs.
+
+Configure all four counts through [RetentionPolicy](configuration.md#fragment-retention).
+Zero removes that category after completion. Counts refer to runs, not files or
+bytes. Incoming artifact queries use only the retained staging table. When staging
+expires, `ArtifactExpiredError` is raised even if diagnostic fragments remain;
+queries never reread fragments or repeat inference. Empty inputs still query their
+real empty staging table. Run ID and row count remain available after expiry.
+Cleanup records staging removal so unrelated storage errors keep their native types.
 
 Successful runs are ordered by publication time, then runtime; failed attempts
 by runtime. Run IDs break exact timestamp ties deterministically. A published run
-whose export failed counts as successful for fragment retention. With a positive
-success count, a failed refresh preserves the latest successful run's fragments.
+whose export failed counts as successful for retention. With positive successful-run allowances, a failed refresh preserves the latest
+successful retained inputs.
 The published table, metadata and exports are never deleted by this policy.
 Retries always extract afresh into a new directory.
 
@@ -317,8 +326,8 @@ export existence alone.
 
 `AssquackCollector` uses the existing writer and its incoming-row count. The run's
 `AssquackArtifact` spans all completed fragments, even when file splitting differs
-from producer page boundaries. Its typed staging table is temporary. Cleanup drops
-staging after replace; raw fragments follow their own retention policy.
+from producer page boundaries. Its typed staging table is retained independently from raw fragments. Defaults
+keep the latest successful staging table and remove successful raw fragments.
 
 The store measures `SELECT count(*)` from the final table after replacement and
 inside the same transaction as publication metadata. That value becomes
@@ -326,6 +335,5 @@ inside the same transaction as publication metadata. That value becomes
 `runs.incoming_row_count` records capture instead. Unknown measurements remain
 NULL after an early failure; empty completed captures record zero.
 
-See [asset concepts](asset-concepts.md) for artifact access and lifetime. Retaining
-staged contributions for future append/merge is a separate extension, not part of
-this implementation.
+See [asset concepts](asset-concepts.md) for artifact access and lifetime. Staging retention supports inspection of incoming data now; implementing
+append and merge remains separate work.

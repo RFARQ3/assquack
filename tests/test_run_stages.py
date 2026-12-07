@@ -64,7 +64,7 @@ def test_failed_stage_is_recorded_without_losing_the_published_table(
             raise failure
         return [{"id": value}]
 
-    asyncio.run(source(assquack_config=config))
+    first = asyncio.run(source(assquack_config=config))
     value = 2
 
     def fail(*args, **kwargs):
@@ -107,7 +107,8 @@ def test_failed_stage_is_recorded_without_losing_the_published_table(
         assert connection.execute(
             "SELECT count(*) FROM information_schema.tables "
             "WHERE table_schema = 'assquack_stage'"
-        ).fetchone() == (0,)
+        ).fetchone() == (2 if failed_stage == "publish" else 1,)
+    assert first.asset.exists()
     assert not ACTIVE_RUNS
 
 
@@ -133,8 +134,8 @@ def test_producer_mutates_caller_arguments_without_changing_resolved_identity(
     result_manifest = result.manifest
 
     assert selection == {"endpoint": "changed_by_producer", "ids": [1, 2, 3]}
-    assert result.table.table_name == "orders"
-    assert result.published_row_count == 3
+    assert result.asset.table.table_name == "orders"
+    assert result.manifest.published_row_count == 3
     assert result_manifest.request_id == expected.request_id
     assert (tmp_path / "exports/orders.parquet").is_file()
     with inspect_database(config) as connection:
@@ -374,7 +375,7 @@ def test_retained_result_export_records_the_run_that_now_occupies_the_table(
     old = asyncio.run(source(1, assquack_config=config))
     current = asyncio.run(source(2, assquack_config=config))
     current_manifest = current.manifest
-    path = old.export("retained.parquet")
+    path = old.asset.export("retained.parquet")
     assert duckdb.read_parquet(path).project("id").fetchall() == [(2,), (2,)]
     with inspect_database(config) as connection:
         assert connection.execute(

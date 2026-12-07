@@ -25,7 +25,8 @@ def test_fresh_schema_defines_nullable_publication_dates(tmp_path: Path) -> None
         }
         assert columns == {
             "request_id": ("VARCHAR", "NO"),
-            "definition_name": ("VARCHAR", "NO"),
+            "asset_name": ("VARCHAR", "NO"),
+            "operation_name": ("VARCHAR", "NO"),
             "definition_signature": ("VARCHAR", "YES"),
             "schema_name": ("VARCHAR", "NO"),
             "table_name": ("VARCHAR", "NO"),
