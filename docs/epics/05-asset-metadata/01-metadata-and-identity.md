@@ -354,6 +354,23 @@ Implemented and validated offline on 2026-12-10:
 - Independent reviewer: 11 selected tests passed; correctness and simplicity approved.
 - No commit, push or live-system changes.
 
+## PR review follow-up: skipped-stage state writes
+
+Record a failed diagnostic write when a cache hit marks materialization, staging
+or publication skipped. Reuse the run's existing failure handling so the caller
+receives the original exception and later cleanup cannot persist an apparently
+successful run. Preserve the cached publication and release prepared resources.
+Completed on 2026-12-10. Three regressions reproduced the original defect for
+materialize, stage and publish skipped writes, then passed with the fix. They
+verify the original exception, failed persisted diagnostics, preserved cached
+publication, destination release and database lock release.
+
+- Targeted lifecycle, run-stage and cache suite: 54 passed.
+- Scoped Ruff lint/format and Pyright passed (0 errors, 0 warnings).
+- Git whitespace check passed.
+- Independent reviewer: 10 selected tests passed; correctness and simplicity approved.
+- No commit, push or live-system changes.
+
 ## Related Docs
 
 - [Previous asset model scope](../04-asset-model/01-object-boundaries.md)

@@ -363,3 +363,85 @@ def test_cleanup_entry_failure_releases_resources_and_preserves_original_error(
         # Keep a failing regression from leaking its lock into later tests.
         for _, resources in resolved:
             resources.close()
+
+
+@pytest.mark.parametrize("failed_stage", ["materialize", "stage", "publish"])
+def test_cached_skip_write_failure_records_error_and_releases_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_stage: str
+):
+    config = AssquackConfig(home=tmp_path, exports=str(tmp_path / "exports"))
+    calls = 0
+
+    @asset("main.lifecycle", export="lifecycle.parquet")
+    def source():
+        nonlocal calls
+        calls += 1
+        return [{"id": 1}]
+
+    first = asyncio.run(source(assquack_config=config))
+    failure = OSError(f"could not save skipped {failed_stage}")
+    original_save = AssquackStore.save_run_state
+    original_resolve = pipeline.resolve
+    resolved = []
+    failure_pending = True
+
+    def capture_run(run, resources):
+        original_resolve(run, resources)
+        resolved.append(run)
+
+    def save(store, run):
+        nonlocal failure_pending
+        if failure_pending and run.pipeline_status[failed_stage]["status"] == "skipped":
+            failure_pending = False
+            raise failure
+        original_save(store, run)
+
+    def acquire_from_another_thread():
+        acquired = CONNECTION_LOCK.acquire(timeout=1)
+        if acquired:
+            CONNECTION_LOCK.release()
+        return acquired
+
+    monkeypatch.setattr(pipeline, "resolve", capture_run)
+    monkeypatch.setattr(AssquackStore, "save_run_state", save)
+    with pytest.raises(OSError) as raised:
+        asyncio.run(source.cache_first()(assquack_config=config))
+    assert raised.value is failure
+    assert not failure_pending
+    assert calls == 1
+    run = resolved[0]
+    assert run.cached is not None
+    assert run.outcome == "failed"
+    assert all(destination._resolved is None for destination, _ in run.export_targets)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        assert executor.submit(acquire_from_another_thread).result()
+    assert not ACTIVE_RUNS
+
+    with inspect_database(config) as connection:
+        row = connection.execute(
+            "SELECT pipeline_status FROM assquack_meta.runs WHERE run_id = ?",
+            [run.id],
+        ).fetchone()
+        assert row is not None
+        stages = json.loads(row[0])
+        expected = {
+            name: {"status": "success" if name in {"resolve", "cleanup"} else "skipped"}
+            for name in (
+                "resolve",
+                "materialize",
+                "stage",
+                "publish",
+                "export",
+                "cleanup",
+            )
+        }
+        expected[failed_stage] = {
+            "status": "failed",
+            "error_type": "OSError",
+            "error_message": str(failure),
+        }
+        assert stages == expected
+        assert connection.execute("SELECT id FROM main.lifecycle").fetchall() == [(1,)]
+        assert connection.execute(
+            "SELECT latest_published_run_id FROM assquack_meta.assets"
+        ).fetchone() == (first.run_id,)

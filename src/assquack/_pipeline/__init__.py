@@ -23,28 +23,47 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
     resources = ExitStack()
     failure: BaseException | None = None
     try:
-        # Resolve exports before source work, so missing configuration fails early.
+        # Stage 1: Resolve
+        # Resolve the request, register the run and check for cached data.
+        # Prepare exports now so missing configuration fails before source work.
         with run.stage("resolve"):
             resolve(run, resources)
 
+        # Stage 2: Materialize
+        # Run the source and write its incoming data to fragment files.
+        # Cached data lets us skip stages 2, 3 and 4.
         if run.cached is None:
             with run.stage("materialize"):
                 await materialize(run)
         else:
             for name in ("materialize", "stage", "publish"):
-                run.set_stage(name, "skipped")
+                # Saving "skipped" can fail even though no source work is needed.
+                # Record that error so cleanup cannot leave the call looking successful.
+                try:
+                    run.set_stage(name, "skipped")
+                except BaseException as error:
+                    run.fail(name, error)
+                    raise
 
         # No database lock spans producer awaits. Hold it through publication
         # and export so another call cannot replace the data being exported.
         with run.storage.connection():
             if run.cached is None:
+                # Stage 3: Stage
+                # Load the fragments into a staging table and shape the columns.
                 with run.stage("stage"):
                     stage(run)
+                # Stage 4: Publish
+                # Replace the published table and save its publication details
+                # together, so both changes succeed or both are rolled back.
                 with run.stage("publish"), run.storage.transaction():
                     publish(run)
                     run.set_stage("publish", "success")
                 run.log("Publication committed: rows=%d", run.published_row_count)
 
+            # Stage 5: Export
+            # Export the published data to the configured destination.
+            # Skip this stage when no exports were requested.
             with run.stage("export"):
                 if run.export_targets:
                     export(run)
@@ -67,9 +86,11 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
         failure = error
         raise
     finally:
-        # Cleanup is part of completion, not best-effort background maintenance.
-        # Keep the earlier exception if both execution and cleanup fail; each
-        # stage's own error remains in the JSON diagnostics.
+        # Stage 6: Cleanup
+        # Remove old fragments and staging tables according to retention
+        # settings, then release resources. This runs even if an earlier stage fails.
+        # A cleanup failure also fails the call. If an earlier error already exists,
+        # keep it as the main error and record the cleanup failure alongside it.
         try:
             for name, outcome in run.pipeline_status.items():
                 if name != "cleanup" and outcome["status"] == "unstarted":
