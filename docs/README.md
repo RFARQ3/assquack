@@ -77,6 +77,9 @@ the topic links that match the work in front of you.
 
 ## Implementation Tracking
 
+- [Repeated JSON schema inference](potential-defects/repeated-json-schema-inference.md):
+  known inefficiency, rejected approaches and requirements for a future fix.
+
 - [Fragment path collision review](reviews/2026-12-10-fragment-path-collisions.md):
   investigation, database isolation and evidence required to reopen the finding.
 
