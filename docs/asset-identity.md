@@ -66,10 +66,15 @@ one execution of a request; repeated requests normally produce distinct run IDs.
 
 ## Database and cache behaviour
 
-The configured path selects the database. It is not part of the identity hashes.
+The configured path selects the database. It is not part of asset, request or run
+identity. `database_id` is a separate 32-character MD5 digest of the resolved
+absolute database path, normalized with `os.path.normcase` as for attachment
+identity. It isolates each database's fragments even when configured roots match.
 An empty database has no metadata or cached publication, even if deterministic
 IDs match IDs in a different database. IDs are not a global cross-database lookup.
 Moving or copying an entire database carries its metadata and published tables.
+A changed database path gives new captures a different database ID. Historical
+cleanup still uses each run's saved absolute fragment directory.
 
 Cache reuse requires caching to be enabled, a valid current publication for the
 request and an unexpired cache policy. Retained staging and fragments are not
@@ -90,11 +95,14 @@ that scenario. Append and merge are not implemented by this refactor decision.
 ## Fragment paths
 
 ```text
-<root>/asset=<safe_asset_name>/request_id=<request_id>/run_id=<run_id>/
+<root>/database_id=<database_id>/asset=<safe_asset_name>/request_id=<request_id>/run_id=<run_id>/
 ```
 
 The existing asset_id=<request_id> directory label becomes request_id=<request_id>.
 This correction does not replace the request ID component with an asset ID.
+
+The database namespace and run primary key prevent the reviewed collision
+scenario; see the [collision review](reviews/2026-12-10-fragment-path-collisions.md).
 
 ## Related Docs
 

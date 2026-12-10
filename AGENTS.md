@@ -70,6 +70,15 @@ Use focused skills instead of expanding this file with task-specific detail.
 - Run relevant tests, lint, type checks, and `git diff --check` when available.
 - Do not commit unless the user asks. If committing, use Conventional Commits.
 
+## Fragment Collision Reviews
+
+Read [the fragment collision decision](docs/reviews/2026-12-10-fragment-path-collisions.md)
+before reopening fragment ownership or directory-collision findings. Require a
+concrete supported reproduction that defeats the documented protections.
+An exception followed by cleanup, a frozen clock or a manually seeded orphan
+alone does not establish a reachable collision. Do not restore ownership
+metadata or collision-specific cleanup state for the reviewed scenario.
+
 ## Validation
 
 For documentation changes, run the checks in the documentation skill. For code

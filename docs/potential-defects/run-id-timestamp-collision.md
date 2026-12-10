@@ -1,6 +1,6 @@
 # Run ID collision from identical start timestamps
 
-Status: **Potential defect; deferred**
+Status: **Reviewed; duplicate run IDs are rejected before capture**
 Recorded: 2026-12-03
 Reviewed baseline: `264b24f`
 
@@ -22,13 +22,14 @@ They verify that the original run and fragment files are preserved and that the
 second function call does not execute. These tests were read, not rerun for this
 note. Occurrence under real scheduling has not been measured.
 
-## Deferred follow-up
+## Review outcome: 10 December 2026
 
-Assess whether timestamp uniqueness is adequate for supported execution patterns.
-If needed, add a distinct per-execution component while preserving the request
-association and protection against overwriting existing run evidence. No run-ID
-algorithm change is authorised by this note; this concern does not block the
-asset-model refactor.
+The [fragment collision review](../reviews/2026-12-10-fragment-path-collisions.md)
+traced the complete supported lifecycle. Within one database, duplicate IDs fail
+before capture and the rejected attempt cannot run retention cleanup. The
+identified cross-database shared-root scenario is addressed by database-specific
+fragment namespaces. Run identity remains unchanged; do not treat this older
+mocked-clock concern as evidence of a fragment-path collision.
 
 ## Related Docs
 

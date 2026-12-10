@@ -128,8 +128,10 @@ Asset, request and run IDs are all 32 hexadecimal characters. See
 [identity derivation](asset-identity.md) for their distinct inputs.
 
 An identical pair or hash collision is rejected by the run primary key before
-capture; it does not overwrite the existing run, fragments, or published table. An existing
-fragment directory also causes capture to fail, preserving any orphaned evidence.
+capture; it does not overwrite the existing run, fragments, or published table.
+Database-specific fragment namespaces separate matching run IDs in different
+databases. Directory creation does not add a separate collision check; see the
+[reviewed decision](reviews/2026-12-10-fragment-path-collisions.md).
 Cache-hit results identify the reused publication; the call has a separate diagnostic run record.
 
 The three paths are independent:
@@ -139,7 +141,7 @@ The three paths are independent:
 - an export alias identifies an optional compatibility output.
 
 By default, fragments live under
-`fragments/asset=<safe-asset-name>/request_id=<request-id>/run_id=<run-id>/` beside the configured database.
+`fragments/database_id=<database-id>/asset=<safe-asset-name>/request_id=<request-id>/run_id=<run-id>/` beside the configured database.
 Changing an export from local storage to ADLS does not move the fragments or
 the database.
 

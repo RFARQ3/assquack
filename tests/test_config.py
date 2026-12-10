@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -132,7 +133,10 @@ def test_fragment_directory_defaults_beside_database(tmp_path: Path) -> None:
 
     config = AssquackConfig(database_path=database)
 
-    assert config.resolved_fragment_directory == database.parent / "fragments"
+    assert config.ingestion.fragment_directory == database.parent / "fragments"
+    assert config.resolved_fragment_directory == (
+        database.parent / "fragments" / f"database_id={config.database_id}"
+    )
 
 
 def test_direct_ingestion_config_controls_fragment_size() -> None:
@@ -207,7 +211,9 @@ def test_environment_names_do_not_select_paths(monkeypatch, tmp_path: Path, vari
     monkeypatch.setenv("ASSQUACK_HOME", str(tmp_path))
     config = AssquackConfig()
     assert config.resolved_database_path == tmp_path / "assquack.duckdb"
-    assert config.resolved_fragment_directory == tmp_path / "fragments"
+    assert config.resolved_fragment_directory == (
+        tmp_path / "fragments" / f"database_id={config.database_id}"
+    )
     assert "environment" not in config.model_dump()
 
 
@@ -248,3 +254,30 @@ def test_fragment_retention_configuration(monkeypatch, field, default):
         monkeypatch.delenv(variable)
         with pytest.raises(ValidationError):
             RetentionPolicy.model_validate({field: invalid})
+
+
+def test_database_identity_uses_normalized_absolute_path(monkeypatch, tmp_path: Path):
+    monkeypatch.chdir(tmp_path)
+    relative = AssquackConfig(database_path=Path("state/../current.duckdb"))
+    absolute = AssquackConfig(database_path=tmp_path / "current.duckdb")
+    other = AssquackConfig(database_path=tmp_path / "candidate.duckdb")
+
+    assert relative.database_id == absolute.database_id
+    assert len(absolute.database_id) == 32
+    assert absolute.database_id != other.database_id
+    if sys.platform == "win32":
+        different_case = AssquackConfig(
+            database_path=Path(str(absolute.database_path).upper())
+        )
+        assert different_case.database_id == absolute.database_id
+
+
+def test_config_round_trip_keeps_fragment_base(tmp_path: Path):
+    config = AssquackConfig(
+        database_path=tmp_path / "current.duckdb",
+        ingestion=IngestionConfig(fragment_directory=tmp_path / "shared"),
+    )
+    restored = AssquackConfig.model_validate_json(config.model_dump_json())
+
+    assert restored.ingestion.fragment_directory == tmp_path / "shared"
+    assert restored.resolved_fragment_directory == config.resolved_fragment_directory

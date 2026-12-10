@@ -348,6 +348,9 @@ cache miss and bind it into the run insert. Keep the existing run primary key:
 duplicate asset/runtime pairs or hash collisions fail before capture and must
 not mark an existing run failed.
 Claim fragment directories exclusively so orphaned evidence cannot be overwritten.
+This historical requirement was superseded on 2026-12-10 by the
+[database-isolation decision](../../reviews/2026-12-10-fragment-path-collisions.md):
+database namespaces and the run primary key replace exclusive directory claims.
 Existing records and cache-hit IDs remain unchanged. This phase remains
 **In Progress** for the previously listed input and retention work.
 

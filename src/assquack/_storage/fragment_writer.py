@@ -69,8 +69,15 @@ class NDJSONFragmentWriter:
         self._copy_index = 0
         self._run_id = run_id
 
-        # Existing evidence may outlive its catalog; never reuse a run directory.
-        directory.mkdir(parents=True, exist_ok=False)
+        # The database ID in this path gives each database its own fragment
+        # directory, so matching run IDs in different databases do not share files.
+        # Within one database, resolve() calls AssquackStore.start_run() before
+        # creating this writer. That inserts the run into the runs table, which
+        # rejects an existing run ID before any fragment writing starts.
+        # We therefore deliberately allow an existing directory here instead of
+        # adding another collision check. The investigation and decision are in:
+        # docs/reviews/2026-12-10-fragment-path-collisions.md
+        directory.mkdir(parents=True, exist_ok=True)
 
     @property
     def fragments(self) -> list[FragmentFile]:

@@ -236,11 +236,12 @@ Near-term modes can reuse the same table model:
 Every fresh materialization writes JSON-shaped source rows to:
 
 ```text
-<fragment-directory>/asset=<safe-asset-name>/request_id=<request-id>/run_id=<run-id>/fragment=<number>.ndjson
+<fragment-directory>/database_id=<database-id>/asset=<safe-asset-name>/request_id=<request-id>/run_id=<run-id>/fragment=<number>.ndjson
 ```
 
-The fragment directory defaults beside the database. Names make folders readable;
-request and run IDs distinguish their contents. This is local ingestion storage,
+The configured fragment directory defaults beside the database. A database ID
+derived from its normalized absolute file path separates databases sharing that
+directory. Names make folders readable; request and run IDs distinguish captures. This is local ingestion storage,
 independent of export aliases. No old-path migration or compatibility is provided.
 Fragments complete through atomic rename before reading. The configured byte-size
 target never splits a whole record.

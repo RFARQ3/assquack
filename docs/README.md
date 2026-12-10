@@ -77,6 +77,9 @@ the topic links that match the work in front of you.
 
 ## Implementation Tracking
 
+- [Fragment path collision review](reviews/2026-12-10-fragment-path-collisions.md):
+  investigation, database isolation and evidence required to reopen the finding.
+
 - [Potential defects](potential-defects/README.md): deferred concerns awaiting
   investigation or a product decision, separate from committed implementation scope.
 

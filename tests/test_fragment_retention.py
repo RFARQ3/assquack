@@ -849,7 +849,7 @@ def test_run_config_snapshot_keeps_nested_settings_and_resolved_paths(
     expected["home"] = str(tmp_path / "workspace")
     expected["database_path"] = str(tmp_path / "workspace" / "assquack.duckdb")
     expected["ingestion"]["fragment_directory"] = str(
-        tmp_path / "workspace" / "fragments"
+        tmp_path / "workspace" / "fragments" / f"database_id={config.database_id}"
     )
     expected["duckdb"]["temp_directory"] = str(tmp_path / "workspace" / "tmp")
     assert snapshot == expected
@@ -897,7 +897,7 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
     first = asyncio.run(orders(1, assquack_config=first_config))
     first_manifest = first.manifest
     first_directory = fragment_run_directory(
-        original / "relative-fragments",
+        original / "relative-fragments" / f"database_id={first_config.database_id}",
         "orders",
         first_manifest.request_id,
         first_manifest.run_id,
@@ -915,7 +915,7 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
     second_manifest = second.manifest
     assert not first_directory.exists()
     assert fragment_run_directory(
-        later / "relative-fragments",
+        later / "relative-fragments" / f"database_id={second_config.database_id}",
         "orders",
         second_manifest.request_id,
         second_manifest.run_id,

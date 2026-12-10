@@ -31,6 +31,9 @@ def _config_snapshot(config: AssquackConfig) -> dict[str, Any]:
     snapshot = config.model_dump(mode="json", by_alias=True)
     snapshot["home"] = str(config.home.resolve())
     snapshot["database_path"] = str(config.resolved_database_path.resolve())
+    # Save the full folder path used by this run in its config JSON. If the
+    # configured folder changes later, cleanup must still use this saved path
+    # to find the files; changing the configuration does not move them.
     snapshot["ingestion"]["fragment_directory"] = str(
         config.resolved_fragment_directory.resolve()
     )

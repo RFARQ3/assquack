@@ -99,7 +99,7 @@ accurately. This is not a change to use the new asset ID in that
 component. Retain the existing asset-name and run-ID components:
 
 ```text
-<fragment_root>/asset=<safe_asset_name>/request_id=<request_id>/run_id=<run_id>/
+<fragment_root>/database_id=<database_id>/asset=<safe_asset_name>/request_id=<request_id>/run_id=<run_id>/
 ```
 
 Update path construction, cleanup, tests and documentation consistently.
@@ -333,6 +333,26 @@ the database lock.
 - Scoped Ruff lint/format and Pyright checks passed (0 errors, 0 warnings).
 - Git whitespace checks passed. Correctness and simplicity review approved.
 - Changes staged only; no commit, push or live-system changes.
+
+## PR review follow-up: database fragment isolation
+
+Approved on 2026-12-10: add a deterministic database ID derived from the
+normalized absolute database path to each resolved fragment directory. Keep
+request and run identity unchanged. Persist that effective directory in run
+configuration so retention uses the same namespace, including historical roots.
+Remove exclusive run-directory creation without restoring ownership metadata
+or collision-specific cleanup state. See the
+[review record](../../reviews/2026-12-10-fragment-path-collisions.md) for evidence,
+the supported execution argument and requirements for subsequent reviews.
+
+Implemented and validated offline on 2026-12-10:
+
+- Full suite: 571 passed, 8 optional pandas/pyarrow skips.
+- Scoped Ruff lint/format and Pyright passed (0 errors, 0 warnings).
+- Git whitespace check passed. Markdown links have only the nine existing
+  historical missing-submodule references.
+- Independent reviewer: 11 selected tests passed; correctness and simplicity approved.
+- No commit, push or live-system changes.
 
 ## Related Docs
 

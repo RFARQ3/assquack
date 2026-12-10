@@ -206,7 +206,7 @@ count would not describe the entire asset. This phase implements replace only.
 
 `requests` stores request identities; `runs` stores attempts and saved config;
 `assets` registers the derived asset ID, unique name, schema/table, config and latest publication; `exports` records published outputs.
-No extra tables exist for definitions, collectors or manifests. Fragment paths use `asset=<safe-name>/request_id=<request-id>/run_id=<run-id>`.
+No extra tables exist for definitions, collectors or manifests. Fragment paths use `database_id=<database-id>/asset=<safe-name>/request_id=<request-id>/run_id=<run-id>`.
 Old path spellings are not supported or migrated. See the [metadata DDL](storage-model.md#metadata-ddl).
 
 This pre-release rename requires a fresh compatible database. Older databases and
