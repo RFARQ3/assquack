@@ -173,7 +173,10 @@ def test_failed_publication_rolls_back_table_and_success_status(
 
     with inspect_database(config) as connection:
         statuses = connection.execute(
-            "SELECT status, count(*) FROM assquack_meta.runs GROUP BY status"
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END AS status, count(*) FROM "
+            "assquack_meta.runs GROUP BY status"
         ).fetchall()
         assert dict(statuses) == (
             {"success": 1, "failed": 1} if previous_success else {"failed": 1}
@@ -226,7 +229,8 @@ def test_schema_failure_preserves_published_table_and_allows_retry(
             "SELECT id, _qa_run_id FROM main.inference_failure"
         ).fetchall() == [(1, first.manifest.run_id)]
         assert connection.execute(
-            "SELECT count(*) FROM assquack_meta.runs WHERE status = 'failed'"
+            "SELECT count(*) FROM assquack_meta.runs WHERE materialized_at IS"
+            " NULL AND contains(CAST(pipeline_status AS VARCHAR), 'failed')"
         ).fetchone() == (1,)
 
     asyncio.run(source(assquack_config=config))

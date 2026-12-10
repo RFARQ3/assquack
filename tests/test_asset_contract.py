@@ -111,7 +111,8 @@ def test_default_name_tracks_table_templates_and_execution(tmp_path: Path) -> No
     assert cached_manifest.request_id == result_manifest.request_id
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT asset_name FROM assquack_meta.requests"
+            "SELECT asset_name FROM assquack_meta.requests JOIN "
+            "assquack_meta.assets USING (asset_id)"
         ).fetchall() == [("sales.orders_uk",)]
 
 

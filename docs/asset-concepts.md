@@ -63,8 +63,9 @@ Declarations and derived copies neither execute nor register metadata. Calling a
 definition creates a coroutine; resolution happens when it is awaited. Its
 `__call__()` uses `definition.request(args, kwargs, *, config=None)` to bind defaults, select
 config and return a fully resolved `AssquackRequest`. The request itself does not
-execute or open the database. Its `request_id` hashes the function module/qualified name, defaulted arguments,
-resolved database/schema/table, asset name, operation name and write mode. Repeated requests can share that hash but create
+execute or open the database. Its `request_id` hashes asset ID, function module/qualified name, defaulted arguments,
+operation name and write mode. The asset ID hashes name and schema/table; database
+path and runtime config do not affect identity. All three IDs use 32-character MD5 digests. Repeated requests can share that hash but create
 separate runs. Request values are not a serialization of arbitrary Python inputs.
 
 The definition passes its resolved request directly to the existing numbered
@@ -99,7 +100,7 @@ rows = await incoming.query("SELECT id")
 
 `incoming_artifact` is this invocation's provenance, not the current asset's
 manifest. On a cache hit it is an empty `AssquackArtifact(cached=True)`. Its `run_id`, `directory`, `fragments`,
-`row_count`, `complete`, `owned` and `staging_table` describe capture.
+`row_count`, `complete` and `staging_table` describe capture.
 After capture, data is released; storage references and recorded metadata remain. Failed capture
 keeps completed-file references and the owned directory, but stays incomplete;
 its total count is unknown. Partial files remain in that directory as evidence.
@@ -179,7 +180,7 @@ input dataset. It does not rerun the source or freeze its current rows.
 Keep `name` on the decorator and add optional `operation_name`, defaulting to the
 resolved asset name. Functions writing to one table must agree on its registered
 name. A conflicting name raises `AssetNameConflictError` before execution;
-distinguish their work with operation names instead.
+distinguish their work with operation names instead. See the [hourly merge and nightly refresh example](developer-examples.md#operation-names-for-one-dataset) for the intended future use alongside multiple write modes.
 
 Definition `.query()` preserves cache-aware convenience: resolve the request,
 reuse a valid matching current publication or execute before querying. Asset
@@ -204,10 +205,9 @@ count would not describe the entire asset. This phase implements replace only.
 ## Metadata
 
 `requests` stores request identities; `runs` stores attempts and saved config;
-`assets` registers the stable asset name and current run for a schema/table; `exports` records published outputs.
-No extra tables exist for definitions, collectors or manifests. The existing
-`asset_id=` fragment-directory segment still contains the request hash; files are
-not relocated. See the [metadata DDL](storage-model.md#metadata-ddl).
+`assets` registers the derived asset ID, unique name, schema/table, config and latest publication; `exports` records published outputs.
+No extra tables exist for definitions, collectors or manifests. Fragment paths use `asset=<safe-name>/request_id=<request-id>/run_id=<run-id>`.
+Old path spellings are not supported or migrated. See the [metadata DDL](storage-model.md#metadata-ddl).
 
 This pre-release rename requires a fresh compatible database. Older databases and
 files are not migrated or deleted.

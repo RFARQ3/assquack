@@ -46,7 +46,7 @@ flowchart LR
 
 `result.asset.export(destination: str | ExportDestination)` requires one destination.
 A string is filesystem shorthand with `auth="auto"`, independent of configured
-automatic destination. Relative paths and `mad://` aliases resolve under
+automatic destination. Relative paths and `assquack://` aliases resolve under
 `<home>/exports`; absolute local paths, file URIs and supported Azure URIs keep
 their own location. Local paths need no credentials; Azure uses the existing
 automatic authentication selection. No argument-free export is provided.
@@ -143,7 +143,7 @@ def orders():
 ```
 
 `export="bronze/orders.parquet"` retains its logical alias interpretation as
-`mad://bronze/orders.parquet`. It specifies a secondary output, not the primary
+`assquack://bronze/orders.parquet`. It specifies a secondary output, not the primary
 DuckDB table or database file. Table is required; export remains optional.
 
 ## Target Resolution
@@ -151,14 +151,14 @@ DuckDB table or database file. Table is required; export remains optional.
 Export aliases resolve in this order:
 
 1. A URI with an explicit scheme is used as supplied.
-2. A relative path is treated as a `mad://...` URI.
+2. A relative path is treated as an `assquack://...` URI.
 3. A file type alias such as `parquet`, `json`, or `csv` derives a path from the
    asset name and configured default export base.
 4. Pipe syntax expands one alias into multiple export targets.
 
-`mad://` is Assquack's logical export scheme. It resolves to
-the filesystem destination's `base_uri` at runtime, preserving the legacy MAD-style path
-shape without making object storage the primary database location.
+`assquack://` is Assquack's logical export scheme. It resolves to
+the filesystem destination's `base_uri` at runtime. It is a logical alias, not
+a custom DuckDB filesystem; native destination URIs perform the actual writes.
 
 Example configuration:
 
@@ -171,7 +171,7 @@ assquack:
 With that configuration:
 
 ```text
-mad://bronze/orders.parquet
+assquack://bronze/orders.parquet
 ```
 
 resolves to:
@@ -203,7 +203,7 @@ def customer_summary():
 Both derive a concrete Parquet target from the asset name, for example:
 
 ```text
-mad://customer_summary.parquet
+assquack://customer_summary.parquet
 ```
 
 Format aliases:
@@ -244,16 +244,15 @@ def orders_with_legacy_json_export():
 This expands to:
 
 ```text
-mad://bronze/orders.parquet
-mad://bronze/orders.json
+assquack://bronze/orders.parquet
+assquack://bronze/orders.json
 ```
 
-The first target is the default compatibility target. Additional pipe entries
-are secondary legacy exports. For example:
+Each format becomes an independent output, written in declaration order. For example:
 
 ```python
 @asset("bronze.orders", export="bronze/orders.parquet|json|csv")
-def orders_with_legacy_exports():
+def orders_with_multiple_exports():
     return rows
 ```
 
@@ -270,8 +269,8 @@ def customer_summary():
 This derives both paths from the asset name:
 
 ```text
-mad://customer_summary.parquet
-mad://customer_summary.json
+assquack://customer_summary.parquet
+assquack://customer_summary.json
 ```
 
 When a filesystem destination is configured, Assquack rejects empty entries,
@@ -410,27 +409,27 @@ answers "what files were written for this run?" without making those files the
 authoritative state of the asset.
 
 The developer-facing storage model describes the manifest purpose in
-[Storage Model](storage-model.md#system-tables). The concrete MVP DDL belongs
-to the implementor-facing
-[Local DuckDB Core epic](epics/01-mvp/01-local-duckdb-core.md#metadata-table-contracts).
+[Storage Model](storage-model.md#system-tables). The current [metadata DDL](storage-model.md#metadata-ddl) describes its columns.
 
-`uri` stores the logical target, such as `mad://bronze/orders.parquet`.
-`resolved_uri` stores the concrete target used by DuckDB, such as
-`abfss://lake/exports/assquack/bronze/orders.parquet`. `role` should distinguish
-the default compatibility export from secondary legacy exports.
+`uri` stores the logical target, such as `assquack://bronze/orders.parquet`.
+`resolved_uri` stores the concrete target used by DuckDB. Each output records its
+publishing run, original declaration, actual format, destination fingerprint,
+writer options and completion timestamp. No role classification is stored.
 
-Each output records its destination fingerprint, actual format, resolved URI, row count and role: `default`
-for the first target and `legacy` for subsequent targets. `options_json` records
-CSV `header: true` and JSON `array: false`; Parquet uses native defaults.
+`options_json` records CSV `header: true` and JSON `array: false`; Parquet uses
+native defaults. `file_details` starts as `{}` for future optional measurements;
+no byte count or content hash is calculated. Readers tolerate missing optional
+keys and ignore unfamiliar keys. Export row count comes from the publishing run.
 
-Formats run in declaration order at the configured destination.
-With `exports=None`, no automatic output or export-manifest cache
-requirement is added. Manual exports use the destination supplied to `result.asset.export(...)`.
+Formats run in declaration order. Without a decorator export declaration, no
+automatic export is requested. A declaration without a configured destination
+raises `ExportError` during resolution, before producer execution. Manual exports
+use the destination passed to `result.asset.export(...)`.
 
 Outputs are written in that order. If one fails, the call raises and
 stops exporting. Earlier completed outputs and their manifests remain; the failed
 and unattempted outputs receive no success manifest. The committed table and its publication success remain queryable. The run also
-records a failed invocation outcome and Export stage, with error details. Within its TTL, a cache-first call reuses that
+records the failed export stage and its error details in `pipeline_status`. Within its TTL, a cache-first call reuses that
 materialization and writes only outputs lacking a manifest for its run ID,
 resolved URI and destination fingerprint. Successful partial outputs are skipped;
 retry failures still raise. The original run ID and publication timestamp remain

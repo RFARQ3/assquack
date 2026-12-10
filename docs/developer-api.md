@@ -119,7 +119,7 @@ For example:
 ```
 
 These two declarations are equivalent. With `export` omitted, the asset has no
-automatic export declaration. Relative export paths retain `mad://` alias
+automatic export declaration. Relative export paths retain `assquack://` alias
 resolution; that behavior does not make them positional decorator arguments.
 
 ## File Type Aliases
@@ -407,7 +407,7 @@ Argument values retain ordinary Python references. Changes to a list or dictiona
 before awaiting are visible to the producer and identity calculation. If the producer
 then mutates that value, the caller sees the mutation too; the already resolved
 identity and paths do not change. Mutable defaults behave like ordinary Python defaults.
-There are no recursive argument copies. Fresh runs save a JSON configuration
+There are no recursive argument copies. All registered calls save a JSON configuration
 snapshot for diagnostics and later cleanup; execution still uses the selected object.
 
 Derived assets still keep independent options and original templates: formatting
@@ -417,7 +417,7 @@ Export resolution still captures its own write paths and credentials for the ope
 Arbitrary arguments are not persisted. Ordinary configuration fields are saved
 in `runs.config`, with local storage paths resolved to absolute paths.
 
-An `AssquackRun` tracks the five stage outcomes independently of the request.
+An `AssquackRun` tracks all six stage outcomes, including cleanup, independently of the request.
 See [lifecycle](materialization-lifecycle.md#lifecycle-at-a-glance).
 
 ## Accepted Inputs

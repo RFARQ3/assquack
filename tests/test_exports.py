@@ -9,7 +9,7 @@ from database_helpers import inspect_database
 
 
 def test_disabled_exports_allow_cache_and_manual_export(tmp_path: Path) -> None:
-    @asset(table="main.groups", export="bronze/groups.parquet")
+    @asset(table="main.groups")
     def groups():
         return [{"id": 1}]
 

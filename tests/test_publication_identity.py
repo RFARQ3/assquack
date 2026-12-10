@@ -44,7 +44,8 @@ def test_old_result_export_records_the_current_publication(tmp_path):
 
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT run_id, request_id, row_count FROM assquack_meta.exports"
+            "SELECT run_id, request_id, published_row_count FROM "
+            "assquack_meta.exports JOIN assquack_meta.runs USING (run_id)"
         ).fetchall() == [(current_manifest.run_id, current_manifest.request_id, 3)]
         assert connection.execute(
             "SELECT count(*) FROM read_parquet(?)", [output]

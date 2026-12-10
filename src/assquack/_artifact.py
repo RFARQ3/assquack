@@ -9,7 +9,7 @@ import duckdb
 
 from assquack._errors import ArtifactExpiredError
 from assquack._storage.fragment_writer import FragmentFile
-from assquack._storage.tables import TableReference
+from assquack._storage.tables import TableReference, table_exists
 
 if TYPE_CHECKING:
     from assquack._store import AssquackStore
@@ -27,7 +27,6 @@ class AssquackArtifact:
     row_count: int | None = None
     complete: bool = False
     cached: bool = False
-    owned: bool = False
     staging_table: TableReference | None = None
 
     async def query(
@@ -42,10 +41,9 @@ class AssquackArtifact:
         if self.staging_table is None:
             raise ValueError("Stage the artifact before querying its stored data.")
         with self.store.connection() as connection:
-            if self.run_id is not None and self.store.artifact_expired(self.run_id):
+            if not table_exists(connection, self.staging_table):
                 raise ArtifactExpiredError(
-                    f"Staging data for run {self.run_id} "
-                    "expired under the retention policy."
+                    f"Staging data for run {self.run_id} is no longer available."
                 )
             return connection.sql(
                 f"FROM {self.staging_table.sql} " + (sql or ""), params=params

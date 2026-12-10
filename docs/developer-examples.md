@@ -22,6 +22,54 @@ def orders():
 The table may also be positional: `@asset("sales.orders")`. Omitting `export`
 leaves a DuckDB-only asset. Keyword arguments make each setting explicit.
 
+## Operation names for one dataset
+
+`name` identifies the maintained dataset; `operation_name` describes the work
+one definition performs on it. Multiple definitions targeting one table must
+use the same asset name, while their operation names can differ.
+
+For example, a scheduler could run an hourly merge Monday to Friday, from
+6 a.m. through 6 p.m., and a full replacement every night at midnight:
+
+| Definition | Asset name | Destination | Operation name | Write mode |
+|---|---|---|---|---|
+| Hourly changes | orders | bronze.orders | hourly_merge | merge (future) |
+| Nightly full refresh | orders | bronze.orders | nightly_refresh | replace |
+
+**Future usage sketch, not runnable today:** `operation_name` already exists,
+but merge and append are not implemented. The merge-key API is not specified
+here. The scheduler controls the timing; Assquack does not schedule these runs.
+
+```python
+@asset(
+    table="bronze.orders",
+    name="orders",
+    operation_name="hourly_merge",
+    mode="merge",  # Future mode: currently rejected.
+)
+def hourly_changes():
+    return changed_orders
+
+
+@asset(
+    table="bronze.orders",
+    name="orders",
+    operation_name="nightly_refresh",
+    mode="replace",
+)
+def full_refresh():
+    return all_orders
+```
+
+Both definitions maintain the same dataset. Their different operations and
+write modes produce distinct request identities. In the
+[identity model](asset-identity.md), they share one asset ID. A different asset
+name for the same registered table raises `AssetNameConflictError`; operation
+names distinguish the work without pretending there are two datasets.
+
+This is why operation names are separate from asset names. It does not add
+merge or append implementation to the current metadata refactor.
+
 ## Zero-Configuration Local Storage
 
 Calling an asset requires no database configuration during local development:

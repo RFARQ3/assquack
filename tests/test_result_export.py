@@ -55,7 +55,8 @@ def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object
             ]
     with inspect_database(result.asset.store.config) as db:
         assert db.execute(
-            "SELECT run_id, row_count, format, resolved_uri FROM assquack_meta.exports"
+            "SELECT run_id, published_row_count, format, resolved_uri FROM "
+            "assquack_meta.exports JOIN assquack_meta.runs USING (run_id)"
         ).fetchall() == [(result_manifest.run_id, 1, format_name, str(output))]
 
 
@@ -66,7 +67,7 @@ def test_manual_formats_write_data_and_manifest(tmp_path, format_name, as_object
         (None, "csv", "main.orders.csv"),
         ("orders.json", None, "orders.json"),
         ("orders", None, "orders.parquet"),
-        ("mad://orders", "json", "orders.json"),
+        ("assquack://orders", "json", "orders.json"),
     ],
 )
 def test_destination_owned_defaults(tmp_path, path, format_name, filename):

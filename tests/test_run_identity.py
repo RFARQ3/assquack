@@ -74,8 +74,8 @@ def test_run_identity_matches_persisted_runtime_and_fragments(
         )
     )
     repeated_manifest = repeated.manifest
-    assert repeated_manifest.run_id != first_manifest.run_id
-    assert repeated_manifest.request_id != first_manifest.request_id
+    assert repeated_manifest.run_id == first_manifest.run_id
+    assert repeated_manifest.request_id == first_manifest.request_id
     assert (
         first_manifest.run_id
         == hashlib.md5(
@@ -175,6 +175,7 @@ def test_duplicate_identity_preserves_existing_run(
             assert connection.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
 
     if not failed:
+        run_clock.now.return_value += timedelta(microseconds=1)
         cached = asyncio.run(orders.cache_first()(assquack_config=config))
         cached_manifest = cached.manifest
         assert cached.cached
@@ -226,7 +227,10 @@ def test_existing_fragment_directory_is_never_overwritten(
     assert list(directory.iterdir()) == [fragment]
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT status, runtime = ? FROM assquack_meta.runs WHERE run_id = ?",
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END, runtime = ? FROM assquack_meta.runs"
+            " WHERE run_id = ?",
             [run_clock.now.return_value, orphan_id],
         ).fetchone() == ("failed", True)
         assert connection.execute(

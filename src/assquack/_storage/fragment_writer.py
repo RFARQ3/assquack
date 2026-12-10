@@ -44,7 +44,7 @@ def fragment_run_directory(
     return (
         root
         / f"asset={safe_asset_name}"
-        / f"asset_id={request_id}"
+        / f"request_id={request_id}"
         / f"run_id={run_id}"
     )
 

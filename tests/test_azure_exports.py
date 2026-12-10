@@ -178,9 +178,11 @@ def test_actual_export_connection_lifecycle_and_manifest(
         connection.close.assert_not_called()
     with inspect_database(config) as check:
         assert check.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
-        assert check.execute("SELECT status FROM assquack_meta.runs").fetchall() == [
-            ("success",)
-        ]
+        assert check.execute(
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs"
+        ).fetchall() == [("success",)]
         manifests = check.execute(
             "SELECT resolved_uri FROM assquack_meta.exports"
         ).fetchall()

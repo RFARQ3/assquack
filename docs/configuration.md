@@ -339,7 +339,7 @@ result = await orders(assquack_config=config)
 ```
 
 The destination resolves the declaration and writes pipe formats in declaration
-order. Relative and `mad://` aliases resolve under its base; absolute paths and concrete URIs keep their
+order. Relative and `assquack://` aliases resolve under its base; absolute paths and concrete URIs keep their
 location. Resolution freezes the actual write path before cache lookup or writing.
 Changing the destination or its credentials between runs changes the fingerprint,
 so a previous export does not satisfy the new configuration. See
@@ -597,3 +597,17 @@ configuration inputs as any other Python runtime.
   and belong in configuration.
 - [Overview](overview.md): the framework-agnostic design stance.
 - [Roadmap](roadmap.md): configuration work in the MVP phases.
+
+## Recorded configuration changes
+
+`assets.config` records the last-used configuration. A later call with different
+configuration warns with the changed setting names, uses the selected config,
+and updates that record. `runs.config` remains the snapshot for each execution.
+These settings do not contribute to request identity or independently invalidate
+cached publication. Existing shared DuckDB connection constraints still apply:
+recording a changed config does not bypass engine validation or reconfigure an
+already attached engine. Change deployment-level engine settings between processes.
+
+Requesting an automatic export without a configured destination raises
+`ExportError` during resolution, before ingestion. No export declaration means
+no automatic export is requested.

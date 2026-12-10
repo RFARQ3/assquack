@@ -17,6 +17,10 @@ def resolve_exports(
     configured: ExportDestination | None,
 ) -> Generator[tuple[tuple[ExportDestination, ExportTarget], ...], None, None]:
     """Own destination state until cache lookup and all writes have finished."""
+    if export is not None and configured is None:
+        raise ExportError(
+            "An export was requested, but config.exports has no destination."
+        )
     resolved: list[tuple[ExportDestination, ExportTarget]] = []
     destination = configured.model_copy() if configured is not None else None
     try:

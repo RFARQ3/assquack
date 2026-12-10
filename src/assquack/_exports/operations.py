@@ -86,14 +86,11 @@ def write_exports(
         destination.export(connection, source, target)
         metadata.record_export(
             run_id=run_id,
-            request_id=request_id,
             alias=target.alias,
             uri=target.logical_uri,
             resolved_uri=target.resolved_uri,
             destination_fingerprint=target.destination_fingerprint,
-            row_count=row_count,
             format_name=target.format,
-            role=target.role,
             options=target.options,
         )
         _LOGGER.info(

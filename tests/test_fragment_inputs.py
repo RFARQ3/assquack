@@ -170,7 +170,8 @@ def test_nested_asset_cache_and_result_never_reexecutes(tmp_path: Path) -> None:
     with inspect_database(config) as stored:
         assert stored.sql("SELECT id FROM main.from_result").fetchall() == [(1,)]
         assert stored.sql(
-            "SELECT DISTINCT status FROM assquack_meta.runs"
+            "SELECT DISTINCT pipeline_status->>'$.cleanup.status' FROM "
+            "assquack_meta.runs"
         ).fetchall() == [("success",)]
 
 
@@ -204,7 +205,8 @@ def test_nested_failure_releases_lock_and_preserves_outer_table(tmp_path: Path) 
     with inspect_database(config) as stored:
         assert stored.sql("SELECT id FROM main.outer").fetchall() == [(1,)]
         assert stored.sql(
-            "SELECT count(*) FROM assquack_meta.runs WHERE status='failed'"
+            "SELECT count(*) FROM assquack_meta.runs WHERE "
+            "contains(CAST(pipeline_status AS VARCHAR), 'failed')"
         ).fetchone() == (2,)
 
 
@@ -263,7 +265,10 @@ def test_same_asset_nested_run_does_not_recover_live_outer(tmp_path: Path) -> No
         if nested:
             with inspect_database(config, bootstrap=True) as stored:
                 assert stored.sql(
-                    "SELECT status FROM assquack_meta.runs"
+                    "SELECT CASE WHEN materialized_at IS NOT NULL THEN "
+                    "'success' WHEN contains(CAST(pipeline_status AS "
+                    "VARCHAR), 'failed') THEN 'failed' ELSE 'running' END "
+                    "FROM assquack_meta.runs"
                 ).fetchall() == [("running",), ("running",)]
             return {"id": 1}
         nested = True
@@ -272,7 +277,11 @@ def test_same_asset_nested_run_does_not_recover_live_outer(tmp_path: Path) -> No
     result = asyncio.run(asyncio.wait_for(source(assquack_config=config), 10))
     assert result.manifest.published_row_count == 1
     with inspect_database(config) as stored:
-        assert stored.sql("SELECT status FROM assquack_meta.runs").fetchall() == [
+        assert stored.sql(
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs"
+        ).fetchall() == [
             ("success",),
             ("success",),
         ]
@@ -285,10 +294,12 @@ def test_native_partial_files_follow_retention_allowlist(
     from assquack._storage.retention import _remove_run_directory
 
     run_id = "a" * 32
-    directory = tmp_path / "asset=source" / f"asset_id={'a' * 64}" / f"run_id={run_id}"
+    directory = (
+        tmp_path / "asset=source" / f"request_id={'a' * 32}" / f"run_id={run_id}"
+    )
     directory.mkdir(parents=True)
     (directory / filename).write_bytes(b'{"id":1}\n')
-    _remove_run_directory(tmp_path, "source", "a" * 64, run_id)
+    _remove_run_directory(tmp_path, "source", "a" * 32, run_id)
     assert not directory.exists()
 
 
@@ -298,7 +309,9 @@ def test_native_evaluation_failure_cleans_intermediate(
     from assquack._storage.retention import _remove_run_directory
 
     run_id = "b" * 32
-    directory = tmp_path / "asset=source" / f"asset_id={'a' * 64}" / f"run_id={run_id}"
+    directory = (
+        tmp_path / "asset=source" / f"request_id={'a' * 32}" / f"run_id={run_id}"
+    )
     writer = NDJSONFragmentWriter(directory, target_bytes=1000)
     with nullcontext(duckdb.default_connection()) as connection:
         relation = connection.sql(
@@ -312,7 +325,7 @@ def test_native_evaluation_failure_cleans_intermediate(
     assert not list(directory.glob("*.parquet"))
     assert not list(directory.glob("*.ndjson"))
     assert not (directory / "_COMPLETE").exists()
-    _remove_run_directory(tmp_path, "source", "a" * 64, run_id)
+    _remove_run_directory(tmp_path, "source", "a" * 32, run_id)
     assert not directory.exists()
 
 

@@ -6,7 +6,7 @@ import importlib
 import json
 import sys
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -63,7 +63,8 @@ def test_retention_preserves_success_and_three_failures_then_retries_fresh(
     with inspect_database(config) as connection:
         failures = connection.execute(
             "SELECT run_id FROM assquack_meta.runs "
-            "WHERE status = 'failed' ORDER BY runtime DESC"
+            "WHERE materialized_at IS NULL AND contains(CAST(pipeline_status "
+            "AS VARCHAR), 'failed') ORDER BY runtime DESC"
         ).fetchall()
         assert connection.execute(
             "SELECT id, _qa_run_id FROM main.retained"
@@ -98,39 +99,31 @@ def test_retention_preserves_success_and_three_failures_then_retries_fresh(
         ).fetchall() == [(8, recovered_manifest.run_id)]
 
 
-def test_parameterized_table_names_have_separate_retention(
-    tmp_path: Path,
-) -> None:
-    @asset(table="main.orders_{region}", name="orders")
-    async def orders(region: str) -> list[dict[str, str]]:
+def test_parameterized_table_names_have_separate_retention(tmp_path: Path) -> None:
+    @asset(table="main.orders_{region}")
+    def orders(region: str):
         return [{"region": region}]
 
     config = AssquackConfig(
-        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+        home=tmp_path, retention=RetentionPolicy(successful_fragment_runs=1)
     )
-    other = asyncio.run(orders("west", assquack_config=config))
-    other_manifest = other.manifest
-    old = asyncio.run(orders("east", assquack_config=config))
-    old_manifest = old.manifest
-    current = asyncio.run(orders("east", assquack_config=config))
-    current_manifest = current.manifest
-    assert other_manifest.request_id != current_manifest.request_id
-    assert {
-        path.name
-        for path in (config.resolved_fragment_directory / "asset=orders").iterdir()
-    } == {
-        f"asset_id={other_manifest.request_id}",
-        f"asset_id={current_manifest.request_id}",
-    }
+    west = asyncio.run(orders("west", assquack_config=config))
+    east = asyncio.run(orders("east", assquack_config=config))
+    latest = asyncio.run(orders("east", assquack_config=config))
+    assert (
+        west.manifest.request_id
+        != east.manifest.request_id
+        == latest.manifest.request_id
+    )
     root = config.resolved_fragment_directory
+    assert fragment_run_directory(
+        root, "main.orders_west", west.manifest.request_id, west.run_id
+    ).exists()
     assert not fragment_run_directory(
-        root, "orders", old_manifest.request_id, old_manifest.run_id
+        root, "main.orders_east", east.manifest.request_id, east.run_id
     ).exists()
     assert fragment_run_directory(
-        root, "orders", other_manifest.request_id, other_manifest.run_id
-    ).exists()
-    assert fragment_run_directory(
-        root, "orders", current_manifest.request_id, current_manifest.run_id
+        root, "main.orders_east", latest.manifest.request_id, latest.run_id
     ).exists()
 
 
@@ -141,35 +134,60 @@ def seed_run(
     status: str,
     day: int,
     *,
-    request_id: str = "a" * 64,
+    request_id: str = "a" * 32,
     table: str | None = None,
 ) -> Path:
+    from assquack._run import initial_pipeline_status
+
     timestamp = datetime(2026, 1, day, tzinfo=UTC)
-    table = table or ("other" if request_id == "b" * 64 else "orders")
+    table = table or ("other" if request_id == "b" * 32 else "orders")
+    existing = connection.execute(
+        "SELECT asset_id, asset_name FROM assquack_meta.assets WHERE "
+        "schema_name='main' AND table_name=?",
+        [table],
+    ).fetchone()
+    asset_id, asset_name = existing or (hashlib.md5(table.encode()).hexdigest(), table)
+    snapshot = json.dumps({"ingestion": {"fragment_directory": str(root.resolve())}})
     connection.execute(
-        "INSERT INTO assquack_meta.requests "
-        "(request_id, asset_name, operation_name, schema_name, table_name, "
-        "materialization_mode) "
-        "VALUES (?, 'orders', 'orders', 'main', ?, 'replace') ON CONFLICT DO NOTHING",
-        [request_id, table],
+        "INSERT INTO assquack_meta.assets (asset_id, asset_name, schema_name,"
+        " table_name, config) VALUES (?, ?, 'main', ?, ?) ON CONFLICT DO "
+        "NOTHING",
+        [asset_id, asset_name, table, snapshot],
     )
     connection.execute(
-        "INSERT INTO assquack_meta.runs "
-        "(run_id, request_id, status, runtime, materialized_at, outcome, config, "
-        "schema_name, table_name, asset_name, operation_name) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 'main', ?, 'orders', 'orders')",
+        "INSERT INTO assquack_meta.requests (request_id, asset_id, "
+        "operation_name, materialization_mode) VALUES (?, ?, 'orders', "
+        "'replace') ON CONFLICT DO NOTHING",
+        [request_id, asset_id],
+    )
+    stages = initial_pipeline_status()
+    for stage in stages:
+        stages[stage]["status"] = "success" if status == "success" else "skipped"
+    if status == "failed":
+        stages["materialize"] = {
+            "status": "failed",
+            "error_type": "RuntimeError",
+            "error_message": "synthetic failure",
+        }
+        stages["cleanup"] = {"status": "success"}
+    elif status == "running":
+        stages["materialize"] = {"status": "running"}
+        stages["cleanup"] = {"status": "unstarted"}
+    connection.execute(
+        "INSERT INTO assquack_meta.runs (run_id, request_id, asset_id, "
+        "runtime, materialized_at, config, pipeline_status) VALUES (?, ?, ?, "
+        "?, ?, ?, ?)",
         [
             run_id,
             request_id,
-            status,
+            asset_id,
             timestamp,
             timestamp if status == "success" else None,
-            status,
-            json.dumps({"ingestion": {"fragment_directory": str(root.absolute())}}),
-            table,
+            snapshot,
+            json.dumps(stages),
         ],
     )
-    directory = fragment_run_directory(root, "orders", request_id, run_id)
+    directory = fragment_run_directory(root, asset_name, request_id, run_id)
     directory.mkdir(parents=True)
     (directory / "fragment=000000.partial").write_text("evidence", encoding="utf-8")
     return directory
@@ -185,21 +203,18 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
     with inspect_database(config, bootstrap=True) as connection:
         old_success = seed_run(connection, root, "f" * 32, "success", 1)
         latest_success = seed_run(connection, root, "0" * 32, "success", 2)
-        old_failure = seed_run(
-            connection, root, "ffffffff-ffff-ffff-ffff-ffffffffffff", "failed", 3
-        )
+        old_failure = seed_run(connection, root, "e" * 32, "failed", 3)
         retained = [
             seed_run(connection, root, str(day) * 32, "failed", day)
             for day in (4, 5, 6)
         ]
         running = seed_run(connection, root, "a" * 32, "running", 1)
-        other = seed_run(connection, root, "b" * 32, "success", 1, request_id="b" * 64)
-        orphan = fragment_run_directory(root, "orders", "a" * 64, "c" * 32)
+        other = seed_run(connection, root, "b" * 32, "success", 1, request_id="b" * 32)
+        orphan = fragment_run_directory(root, "orders", "a" * 32, "c" * 32)
         orphan.mkdir()
         (orphan / "fragment=000000.ndjson").write_text("orphan", encoding="utf-8")
         before = connection.execute(
-            "SELECT to_json(r) FROM (SELECT * EXCLUDE "
-            "(fragments_pruned, staging_pruned) FROM assquack_meta.runs) "
+            "SELECT to_json(r) FROM (SELECT * FROM assquack_meta.runs) "
             "r ORDER BY run_id"
         ).fetchall()
 
@@ -217,66 +232,14 @@ def test_catalog_chronology_and_identity_preserve_running_unknown_and_history(
         )
         assert (
             connection.execute(
-                "SELECT to_json(r) FROM (SELECT * EXCLUDE "
-                "(fragments_pruned, staging_pruned) FROM assquack_meta.runs) "
+                "SELECT to_json(r) FROM (SELECT * FROM assquack_meta.runs) "
                 "r ORDER BY run_id"
             ).fetchall()
             == before
         )
 
 
-def test_colliding_orphan_is_not_claimed_by_failed_run_and_later_deleted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = Mock()
-    clock.now.return_value = datetime(2026, 10, 22, tzinfo=UTC)
-    monkeypatch.setattr(run_module, "datetime", clock)
-    fail = False
-
-    @asset(table="main.orders", name="orders")
-    async def orders() -> list[dict[str, int]]:
-        if fail:
-            raise RuntimeError("fresh failure")
-        return [{"id": 1}]
-
-    config = AssquackConfig(
-        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
-    )
-    first = asyncio.run(orders(assquack_config=config))
-    first_manifest = first.manifest
-    clock.now.return_value += timedelta(seconds=1)
-    run_id = hashlib.md5(
-        f"{first_manifest.request_id}:{clock.now.return_value.isoformat()}".encode()
-    ).hexdigest()
-    orphan = fragment_run_directory(
-        config.resolved_fragment_directory, "orders", first_manifest.request_id, run_id
-    )
-    orphan.mkdir()
-    evidence = orphan / "fragment=000000.ndjson"
-    evidence.write_bytes(b"unknown evidence\n")
-    with pytest.raises(FileExistsError):
-        asyncio.run(orders(assquack_config=config))
-    with inspect_database(config) as connection:
-        assert connection.execute(
-            "SELECT fragments_owned FROM assquack_meta.runs WHERE run_id = ?",
-            [run_id],
-        ).fetchone() == (False,)
-    with inspect_database(config, bootstrap=True) as connection:
-        assert connection.execute(
-            "SELECT fragments_owned FROM assquack_meta.runs WHERE run_id = ?",
-            [run_id],
-        ).fetchone() == (False,)
-
-    fail = True
-    for _ in range(3):
-        clock.now.return_value += timedelta(seconds=1)
-        with pytest.raises(RuntimeError, match="fresh failure"):
-            asyncio.run(orders(assquack_config=config))
-    assert evidence.read_bytes() == b"unknown evidence\n"
-
-
-@pytest.mark.parametrize("redirect", ["root", "asset", "asset_id", "run", "child"])
+@pytest.mark.parametrize("redirect", ["root", "asset", "request_id", "run", "child"])
 def test_retention_rejects_redirected_directories(
     tmp_path: Path, redirect: str
 ) -> None:
@@ -290,7 +253,7 @@ def test_retention_rejects_redirected_directories(
         link = {
             "root": root,
             "asset": old.parent.parent,
-            "asset_id": old.parent,
+            "request_id": old.parent,
             "run": old,
             "child": old / "nested",
         }[redirect]
@@ -312,11 +275,12 @@ def test_retention_rejects_redirected_directories(
         else:
             link.symlink_to(target, target_is_directory=True)
 
-        prune_fragments(
-            AssquackStore(config),
-            TableReference("main", "orders"),
-            config.retention,
-        )
+        with pytest.raises(ValueError):
+            prune_fragments(
+                AssquackStore(config),
+                TableReference("main", "orders"),
+                config.retention,
+            )
 
         assert link.exists()
         assert {
@@ -342,11 +306,12 @@ def test_unknown_content_prevents_partial_deletion(
             extra.mkdir()
         else:
             extra.write_text("unknown", encoding="utf-8")
-        prune_fragments(
-            AssquackStore(config),
-            TableReference("main", "orders"),
-            config.retention,
-        )
+        with pytest.raises(ValueError):
+            prune_fragments(
+                AssquackStore(config),
+                TableReference("main", "orders"),
+                config.retention,
+            )
         assert extra.exists()
         assert (old / "fragment=000000.partial").read_text() == "evidence"
 
@@ -393,14 +358,15 @@ def test_cleanup_error_does_not_change_publication_or_hide_source_failure(
         with pytest.raises(RuntimeError, match="original extraction error"):
             asyncio.run(orders(assquack_config=config))
     else:
-        result = asyncio.run(orders(assquack_config=config))
-        result_manifest = result.manifest
-        assert result_manifest.run_id != first_manifest.run_id
+        with pytest.raises(PermissionError, match="synthetic cleanup denial"):
+            asyncio.run(orders(assquack_config=config))
     assert old.exists()
     assert "synthetic cleanup denial" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT status, error FROM assquack_meta.runs ORDER BY runtime DESC LIMIT 1"
+            "SELECT pipeline_status->>'$.materialize.status', "
+            "pipeline_status->>'$.materialize.error_message' FROM "
+            "assquack_meta.runs ORDER BY runtime DESC LIMIT 1"
         ).fetchone() == (
             ("failed", "original extraction error") if fail else ("success", None)
         )
@@ -440,7 +406,7 @@ def test_cache_hit_recovers_interrupted_runs_without_reextracting(
             for day in range(1, 5)
         ]
         unrelated = seed_run(
-            connection, root, "f" * 32, "running", 1, request_id="b" * 64
+            connection, root, "f" * 32, "running", 1, request_id="b" * 32
         )
 
     cached = asyncio.run(orders.cache_first()(assquack_config=config))
@@ -456,12 +422,16 @@ def test_cache_hit_recovers_interrupted_runs_without_reextracting(
     ).exists()
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT count(*) FROM assquack_meta.runs WHERE status = 'failed' "
-            "AND error = 'Interrupted before publication completed' "
-            "AND failed_stage IS NULL AND outcome = 'failed'"
+            "SELECT count(*) FROM assquack_meta.runs WHERE materialized_at IS"
+            " NULL AND contains(CAST(pipeline_status AS VARCHAR), 'failed') "
+            "AND (pipeline_status->>'$.cleanup.error_type') = 'InterruptedRun'"
         ).fetchone() == (4,)
         assert connection.execute(
-            "SELECT status FROM assquack_meta.runs WHERE request_id = ?", ["b" * 64]
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs WHERE "
+            "request_id = ?",
+            ["b" * 32],
         ).fetchone() == ("running",)
 
 
@@ -474,19 +444,21 @@ def test_catalog_cleanup_failure_preserves_successful_result(
     async def orders() -> list[dict[str, int]]:
         return [{"id": 1}]
 
-    def fail_selection(self, table, successful_runs, failed_runs):
+    def fail_selection(self, table, successful_runs, failed_runs, current_run_id=None):
         raise duckdb.IOException("synthetic catalog cleanup failure")
 
     monkeypatch.setattr(AssquackStore, "find_obsolete_fragment_runs", fail_selection)
     config = AssquackConfig(
         retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
     )
-    result = asyncio.run(orders(assquack_config=config))
-    assert result.manifest.published_row_count == 1
+    with pytest.raises(duckdb.IOException, match="synthetic catalog cleanup failure"):
+        asyncio.run(orders(assquack_config=config))
     assert "synthetic catalog cleanup failure" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT status FROM assquack_meta.runs"
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs"
         ).fetchone() == ("success",)
 
 
@@ -542,7 +514,10 @@ def test_cancelled_capture_keeps_evidence_and_retry_starts_fresh(
     asyncio.run(cancel_capture())
     with inspect_database(config) as connection:
         row = connection.execute(
-            "SELECT run_id, status, request_id FROM assquack_meta.runs"
+            "SELECT run_id, CASE WHEN materialized_at IS NOT NULL THEN "
+            "'success' WHEN contains(CAST(pipeline_status AS VARCHAR), "
+            "'failed') THEN 'failed' ELSE 'running' END, request_id FROM "
+            "assquack_meta.runs"
         ).fetchone()
         assert row is not None and row[1] == "failed"
         failed_id = row[0]
@@ -578,12 +553,14 @@ def test_staging_cleanup_failure_does_not_report_committed_run_as_failed(
     config = AssquackConfig(
         retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
     )
-    result = asyncio.run(orders(assquack_config=config))
-    assert result.manifest.published_row_count == 1
+    with pytest.raises(duckdb.IOException, match="staging cleanup failed"):
+        asyncio.run(orders(assquack_config=config))
     assert "staging cleanup failed" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT status FROM assquack_meta.runs"
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs"
         ).fetchone() == ("success",)
         assert connection.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
 
@@ -610,7 +587,9 @@ def test_abort_cleanup_failure_does_not_mask_extraction_error(
     assert "abort cleanup failed" in caplog.text
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT status, error FROM assquack_meta.runs"
+            "SELECT pipeline_status->>'$.materialize.status', "
+            "pipeline_status->>'$.materialize.error_message' FROM "
+            "assquack_meta.runs"
         ).fetchone() == ("failed", "original extraction error")
 
 
@@ -643,9 +622,10 @@ def test_arguments_and_operations_share_table_retention(tmp_path, successful, fa
 
     with inspect_database(config) as connection:
         records = connection.execute(
-            "SELECT r.run_id, r.request_id, a.asset_name, r.status "
+            "SELECT r.run_id, r.request_id, a.asset_name, CASE WHEN "
+            "r.materialized_at IS NOT NULL THEN 'success' ELSE 'failed' END "
             "FROM assquack_meta.runs r "
-            "JOIN assquack_meta.requests a USING (request_id) "
+            "JOIN assquack_meta.assets a USING (asset_id) "
             "ORDER BY runtime DESC"
         ).fetchall()
         assert connection.execute("SELECT value FROM main.shared").fetchall() == [(3,)]
@@ -696,7 +676,7 @@ def test_changed_fragment_root_cleans_original_directory(tmp_path):
     ).exists()
 
 
-def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
+def test_new_asset_writing_another_table_keeps_original_history(tmp_path):
     @asset("main.first", name="shared")
     def source():
         return [{"id": 1}]
@@ -706,7 +686,7 @@ def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
     )
     first = asyncio.run(source(assquack_config=config))
     first_manifest = first.manifest
-    second_asset = source.with_options(table="main.second")
+    second_asset = source.with_options(table="main.second", name="second")
     second = asyncio.run(second_asset(assquack_config=config))
     second_manifest = second.manifest
     latest = asyncio.run(second_asset(assquack_config=config))
@@ -721,7 +701,7 @@ def test_same_identity_writing_another_table_keeps_original_history(tmp_path):
         root, "shared", first_manifest.request_id, first_manifest.run_id
     ).exists()
     assert not fragment_run_directory(
-        root, "shared", second_manifest.request_id, second_manifest.run_id
+        root, "second", second_manifest.request_id, second_manifest.run_id
     ).exists()
 
 
@@ -748,7 +728,7 @@ def test_same_table_name_in_other_destinations_has_separate_retention(
         else config
     )
     other_asset = (
-        orders.with_options(table="other.orders")
+        orders.with_options(table="other.orders", name="other_orders")
         if other_destination == "schema"
         else orders
     )
@@ -770,7 +750,10 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
     with inspect_database(config, bootstrap=True) as connection:
         active = seed_run(connection, root, "1" * 32, "success", 1)
         connection.execute(
-            "UPDATE assquack_meta.runs SET outcome='running', export_status='running'"
+            "UPDATE assquack_meta.runs "
+            "SET pipeline_status=json_merge_patch("
+            'pipeline_status, \'{"export":{"status":"running"},'
+            '"cleanup":{"status":"unstarted"}}\')'
         )
         abandoned = seed_run(
             connection,
@@ -778,7 +761,7 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
             "2" * 32,
             "running",
             2,
-            request_id="b" * 64,
+            request_id="b" * 32,
             table="orders",
         )
         published = seed_run(
@@ -787,11 +770,13 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
             "3" * 32,
             "success",
             3,
-            request_id="c" * 64,
+            request_id="c" * 32,
             table="orders",
         )
         connection.execute(
-            "UPDATE assquack_meta.runs SET outcome='failed', export_status='failed' "
+            "UPDATE assquack_meta.runs "
+            "SET pipeline_status=json_merge_patch("
+            'pipeline_status, \'{"export":{"status":"failed"}}\') '
             "WHERE run_id=?",
             ["3" * 32],
         )
@@ -806,11 +791,14 @@ def test_recovery_covers_other_identities_but_preserves_active_export(tmp_path):
         assert active.exists() and published.exists()
         assert not abandoned.exists()
         assert connection.execute(
-            "SELECT status, outcome FROM assquack_meta.runs WHERE run_id=?", ["1" * 32]
+            "SELECT pipeline_status->>'$.publish.status', "
+            "pipeline_status->>'$.export.status' FROM assquack_meta.runs "
+            "WHERE run_id=?",
+            ["1" * 32],
         ).fetchone() == ("success", "running")
 
 
-@pytest.mark.parametrize("missing_column", ["config", "schema_name", "table_name"])
+@pytest.mark.parametrize("missing_column", ["pipeline_status"])
 def test_older_metadata_schema_requires_fresh_database_without_deleting_data(
     tmp_path, missing_column
 ):

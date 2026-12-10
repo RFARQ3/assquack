@@ -147,12 +147,12 @@ def test_invalid_credentials_are_safe_and_have_no_manifest(
             0,
         )
         assert db.execute(
-            "SELECT status, outcome, failed_stage, "
-            "error_type, error_message FROM assquack_meta.runs"
+            "SELECT pipeline_status->>'$.resolve.status', "
+            "pipeline_status->>'$.resolve.error_type', "
+            "pipeline_status->>'$.resolve.error_message' FROM "
+            "assquack_meta.runs"
         ).fetchone() == (
             "failed",
-            "failed",
-            "resolve",
             "ConfigurationError",
             "Azure SAS token must be an encoded SAS query token.",
         )

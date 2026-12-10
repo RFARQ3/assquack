@@ -43,9 +43,6 @@ class AssquackCollector:
             ),
             run_id=run_id,
         )
-        with store.connection():
-            store.claim_run_fragments(run_id)
-        artifact.owned = True
 
     async def collect(self, value: object) -> AssquackArtifact:
         """Persist incrementally; retain file references, not consumed data."""
