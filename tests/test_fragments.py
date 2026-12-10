@@ -40,7 +40,7 @@ def test_materialization_uses_bounded_local_ndjson_fragments(
     run_directory = (
         config.resolved_fragment_directory
         / "asset=main.fragmented_orders"
-        / f"asset_id={result_manifest.request_id}"
+        / f"request_id={result_manifest.request_id}"
         / f"run_id={result_manifest.run_id}"
     )
     fragments = sorted(run_directory.glob("*.ndjson"))
@@ -76,14 +76,14 @@ def test_materialization_uses_bounded_local_ndjson_fragments(
 
 def test_fragment_path_uses_safe_hive_partition_values(tmp_path: Path) -> None:
     directory = fragment_run_directory(
-        tmp_path, "sales/orders:daily", "a" * 64, "run-123"
+        tmp_path, "sales/orders:daily", "a" * 32, "run-123"
     )
 
     assert (
         directory
         == tmp_path
         / "asset=sales_orders_daily"
-        / f"asset_id={'a' * 64}"
+        / f"request_id={'a' * 32}"
         / "run_id=run-123"
     )
 
@@ -215,7 +215,9 @@ def test_failed_extraction_after_rollover_preserves_publication(
 
     with inspect_database(config) as connection:
         failed = connection.execute(
-            "SELECT run_id, request_id FROM assquack_meta.runs WHERE status = 'failed'"
+            "SELECT run_id, request_id FROM assquack_meta.runs WHERE "
+            "materialized_at IS NULL AND contains(CAST(pipeline_status AS "
+            "VARCHAR), 'failed')"
         ).fetchone()
         assert failed is not None
         if first is not None:

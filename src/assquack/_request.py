@@ -26,6 +26,7 @@ class AssquackRequest:
     keyword_arguments: Mapping[str, Any]
     config: AssquackConfig
     request_id: str
+    asset_id: str
     asset_name: str
     operation_name: str
     definition_signature: str
@@ -72,27 +73,29 @@ def resolve_request(
         export = formatter.format(export)
     elif export is not None:
         export = {"uri": formatter.format(export["uri"]), "format": export["format"]}
-    identity = json.dumps(
+    asset_id = _identity_hash(
         {
-            "function": f"{fn.__module__}.{fn.__qualname__}",
             "name": name,
-            "operation_name": operation_name,
-            "database_path": str(config.resolved_database_path.resolve()),
             "schema_name": table.schema_name.lower(),
             "table_name": table.table_name.lower(),
+        }
+    )
+    request_id = _identity_hash(
+        {
+            "asset_id": asset_id,
+            "function": f"{fn.__module__}.{fn.__qualname__}",
+            "operation_name": operation_name,
             "mode": mode,
             "arguments": bound.arguments,
-        },
-        default=repr,
-        sort_keys=True,
-        separators=(",", ":"),
+        }
     )
     return AssquackRequest(
         fn,
         arguments,
         keyword_arguments,
         config,
-        hashlib.sha256(identity.encode()).hexdigest(),
+        request_id,
+        asset_id,
         name,
         operation_name,
         str(signature),
@@ -117,3 +120,8 @@ def resolve_table(table_name: str, asset_name: str) -> TableReference:
         )
         schema, table = "main", table_name
     return TableReference(sanitize_identifier(schema), sanitize_identifier(table))
+
+
+def _identity_hash(values: Mapping[str, object]) -> str:
+    encoded = json.dumps(values, default=repr, sort_keys=True, separators=(",", ":"))
+    return hashlib.md5(encoded.encode()).hexdigest()

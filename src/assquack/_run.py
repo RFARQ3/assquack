@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Required, TypedDict
 
 from assquack._artifact import AssquackArtifact
 from assquack._config import AssquackConfig
@@ -19,8 +19,28 @@ if TYPE_CHECKING:
     from assquack._exports.destinations import ExportDestination
     from assquack._exports.models import ExportTarget
 
-StageName = Literal["resolve", "materialize", "stage", "publish", "export"]
+StageName = Literal["resolve", "materialize", "stage", "publish", "export", "cleanup"]
 StageStatus = Literal["unstarted", "running", "success", "failed", "skipped"]
+STAGES: tuple[StageName, ...] = (
+    "resolve",
+    "materialize",
+    "stage",
+    "publish",
+    "export",
+    "cleanup",
+)
+
+
+class StageResult(TypedDict, total=False):
+    status: Required[StageStatus]
+    error_type: str
+    error_message: str
+
+
+def initial_pipeline_status() -> dict[StageName, StageResult]:
+    return {name: {"status": "unstarted"} for name in STAGES}
+
+
 _LOGGER = logging.getLogger(__name__)
 # Access while holding the shared database lock, including recovery.
 ACTIVE_RUNS: set[tuple[str, str]] = set()
@@ -28,11 +48,7 @@ ACTIVE_RUNS: set[tuple[str, str]] = set()
 
 @dataclass
 class AssquackRun:
-    """Track one call from resolution through publication and exports.
-
-    The request holds the call's inputs. This object holds changing execution
-    state, including export progress and the reason a stage failed.
-    """
+    """One execution's stage results, separate from its published dataset."""
 
     request: AssquackRequest
     runtime: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -45,11 +61,9 @@ class AssquackRun:
     artifact: AssquackArtifact = field(default_factory=AssquackArtifact)
     published_row_count: int | None = None
     export_targets: tuple[tuple[ExportDestination, ExportTarget], ...] = ()
-    export_status: StageStatus = "unstarted"
-    outcome: Literal["running", "success", "failed"] = "running"
-    failed_stage: StageName | None = None
-    error_type: str | None = None
-    error_message: str | None = None
+    pipeline_status: dict[StageName, StageResult] = field(
+        default_factory=initial_pipeline_status
+    )
 
     @property
     def config(self) -> AssquackConfig:
@@ -73,19 +87,32 @@ class AssquackRun:
     def duration_ms(self) -> int:
         return int((perf_counter() - self.started) * 1000)
 
+    @property
+    def outcome(self) -> Literal["running", "success", "failed"]:
+        statuses = [result["status"] for result in self.pipeline_status.values()]
+        if "failed" in statuses:
+            return "failed"
+        return (
+            "success"
+            if all(s in ("success", "skipped") for s in statuses)
+            else "running"
+        )
+
     def identify(self) -> None:
         self.run_id = hashlib.md5(
             f"{self.request.request_id}:{self.runtime.isoformat()}".encode()
         ).hexdigest()
 
     def save_state(self) -> None:
-        """Save progress only after this call has created its own metadata row."""
         if self.persisted:
             with self.storage.connection():
                 self.storage.save_run_state(self)
 
+    def set_stage(self, name: StageName, status: StageStatus) -> None:
+        self.pipeline_status[name] = {"status": status}
+        self.save_state()
+
     def log(self, message: str, *args: object) -> None:
-        """Keep invocation identifiers visible with ordinary application formatters."""
         _LOGGER.info(
             message + " [request=%s table=%s run=%s]",
             *args,
@@ -99,7 +126,11 @@ class AssquackRun:
         started = perf_counter()
         self.log("Stage %s started", name)
         try:
+            self.set_stage(name, "running")
             yield
+            # Publication records success inside its transaction, before commit.
+            if self.pipeline_status[name]["status"] == "running":
+                self.set_stage(name, "success")
         except BaseException as error:
             self.fail(name, error)
             raise
@@ -107,33 +138,26 @@ class AssquackRun:
             "Stage %s completed in %d ms", name, int((perf_counter() - started) * 1000)
         )
 
-    def fail(self, stage: StageName | None, error: BaseException) -> None:
-        """Record the failed stage without replacing the original exception."""
-        if stage == "export":
-            self.export_status = "failed"
-        self.outcome = "failed"
-        self.failed_stage = stage
-        self.error_type = type(error).__name__
-        self.error_message = str(error)[:4000]
+    def fail(self, stage: StageName, error: BaseException) -> None:
+        """Keep the original exception even if its diagnostic write also fails."""
+        self.pipeline_status[stage] = {
+            "status": "failed",
+            "error_type": type(error).__name__,
+            "error_message": str(error)[:4000],
+        }
         error.add_note(
-            f"Assquack {stage or 'final state save'} failed "
-            f"for run {self.run_id or '(not yet identified)'}"
+            f"Assquack {stage} failed for run {self.run_id or '(not yet identified)'}"
         )
         _LOGGER.error(
-            "%s failed after %d ms [request=%s table=%s run=%s error_type=%s]",
-            stage or "Final state save",
-            self.duration_ms,
+            "Stage %s failed [request=%s table=%s run=%s]",
+            stage,
             self.request.request_id,
             self.request.table.sql,
-            self.run_id or "unresolved",
-            self.error_type,
+            self.run_id,
             exc_info=True,
         )
         try:
-            if self.persisted:
-                with self.storage.connection():
-                    self.storage.mark_run_failed(self.id, str(error), self.duration_ms)
-                    self.storage.save_run_state(self)
+            self.save_state()
         except Exception:
             _LOGGER.warning(
                 "Could not record failure for run %s", self.run_id, exc_info=True

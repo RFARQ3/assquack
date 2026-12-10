@@ -77,6 +77,9 @@ the topic links that match the work in front of you.
 
 ## Implementation Tracking
 
+- [Fragment path collision review](reviews/2026-12-10-fragment-path-collisions.md):
+  investigation, database isolation and evidence required to reopen the finding.
+
 - [Potential defects](potential-defects/README.md): deferred concerns awaiting
   investigation or a product decision, separate from committed implementation scope.
 
@@ -114,3 +117,7 @@ the topic links that match the work in front of you.
   suggestions, Rowan's responses, the 21 October first-release scope, and later
   amendments including the 26 October schema/mode and normalization review and
   the 27 October DuckDB-only export scope decision.
+
+- [Asset metadata refactor scope](epics/05-asset-metadata/01-metadata-and-identity.md): approved asset schema, request identity decisions and remaining table review.
+
+- [Asset, request and run identity](asset-identity.md): proposed derivation rules and metadata relationships for the asset metadata refactor.

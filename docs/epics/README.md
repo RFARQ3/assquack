@@ -95,3 +95,7 @@ from the epic phase when implementors need context.
 ## Epic 04: Asset Model
 
 - [01 Definitions, Execution, Artifacts and Published Assets](04-asset-model/01-object-boundaries.md): completed second pass after the committed first refactor; result, naming, identity, caching and retention contracts, with validation and a change log.
+
+## Epic 05: Asset Metadata
+
+- [01 Asset Metadata and Request Identity](05-asset-metadata/01-metadata-and-identity.md): scope under review; implementation has not started.

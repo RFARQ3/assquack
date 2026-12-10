@@ -1,8 +1,7 @@
-"""Resolve, materialize, stage, publish and export one asset call."""
+"""Resolve, materialize, stage, publish, export and clean up one asset call."""
 
 from __future__ import annotations
 
-import logging
 from contextlib import ExitStack
 
 from assquack._artifact import AssquackArtifact
@@ -17,63 +16,64 @@ from assquack._result import AssquackResult
 from assquack._run import ACTIVE_RUNS, AssquackRun
 from assquack._storage.database import CONNECTION_LOCK
 
-_LOGGER = logging.getLogger(__name__)
-
 
 async def run_pipeline(request: AssquackRequest) -> AssquackResult:
-    """Run each stage and record export progress, the outcome and any failure.
-
-    The work helpers do not manage invocation outcomes. Publication and its success
-    record commit together; a later export failure leaves that table available.
-    """
+    """Record each stage, preserving committed data if a later step fails."""
     run = AssquackRun(request)
     resources = ExitStack()
+    failure: BaseException | None = None
     try:
-        # 1. Register request identity, check the cache and prepare exports.
+        # Stage 1: Resolve
+        # Resolve the request, register the run and check for cached data.
+        # Prepare exports now so missing configuration fails before source work.
         with run.stage("resolve"):
             resolve(run, resources)
 
-        # 2. Materialize the asset's data into NDJSON fragment files.
+        # Stage 2: Materialize
+        # Run the source and write its incoming data to fragment files.
+        # Cached data lets us skip stages 2, 3 and 4.
         if run.cached is None:
             with run.stage("materialize"):
                 await materialize(run)
+        else:
+            for name in ("materialize", "stage", "publish"):
+                # Saving "skipped" can fail even though no source work is needed.
+                # Record that error so cleanup cannot leave the call looking successful.
+                try:
+                    run.set_stage(name, "skipped")
+                except BaseException as error:
+                    run.fail(name, error)
+                    raise
 
-        # Hold the database lock through staging (3), publication (4) and export (5).
+        # No database lock spans producer awaits. Hold it through publication
+        # and export so another call cannot replace the data being exported.
         with run.storage.connection():
-            # 3. Stage the fragments using DuckDB's inferred columns and types.
             if run.cached is None:
+                # Stage 3: Stage
+                # Load the fragments into a staging table and shape the columns.
                 with run.stage("stage"):
                     stage(run)
-
-            # 4. Publish the table and its success metadata in one transaction.
-            if run.cached is None:
+                # Stage 4: Publish
+                # Replace the published table and save its publication details
+                # together, so both changes succeed or both are rolled back.
                 with run.stage("publish"), run.storage.transaction():
                     publish(run)
+                    run.set_stage("publish", "success")
                 run.log("Publication committed: rows=%d", run.published_row_count)
 
-            # 5. Export the publication, retaining each completed file's record.
+            # Stage 5: Export
+            # Export the published data to the configured destination.
+            # Skip this stage when no exports were requested.
             with run.stage("export"):
                 if run.export_targets:
-                    run.export_status = "running"
-                    run.save_state()
                     export(run)
-                    run.export_status = "success"
                 else:
-                    run.export_status = "skipped"
+                    run.set_stage("export", "skipped")
                     run.log("Export skipped: no outputs configured")
-                run.save_state()
-
-            # Record successful completion of the overall run.
-            try:
-                run.outcome = "success"
-                run.save_state()
-            except BaseException as error:
-                run.fail(None, error)
-                raise
 
             manifest = run.storage.manifest(run.request.table)
             assert manifest is not None
-            return AssquackResult(
+            result = AssquackResult(
                 asset=AssquackAsset(
                     run.storage, run.request.table, manifest.asset_name
                 ),
@@ -82,35 +82,49 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 if run.cached is None
                 else AssquackArtifact(cached=True),
             )
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        cleanup(run)
+        # Stage 6: Cleanup
+        # Remove old fragments and staging tables according to retention
+        # settings, then release resources. This runs even if an earlier stage fails.
+        # A cleanup failure also fails the call. If an earlier error already exists,
+        # keep it as the main error and record the cleanup failure alongside it.
         try:
-            resources.close()
-        except Exception:
-            _LOGGER.warning(
-                "Could not release export destination for run %s",
-                run.run_id,
-                exc_info=True,
+            for name, outcome in run.pipeline_status.items():
+                if name != "cleanup" and outcome["status"] == "unstarted":
+                    outcome["status"] = "skipped"
+            with run.stage("cleanup"):
+                cleanup(run)
+                resources.close()
+        except BaseException as cleanup_error:
+            # Entering the stage writes diagnostics and can fail before cleanup
+            # starts. Release resources even then, keeping the first error.
+            try:
+                resources.close()
+            except BaseException as release_error:
+                cleanup_error.add_note(f"Resource release also failed: {release_error}")
+            if failure is None:
+                raise
+            failure.add_note(
+                f"Cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}"
             )
-        if run.outcome == "success":
-            run.log(
-                "Run completed in %d ms: cached=%s rows=%d publication=%s",
-                run.duration_ms,
-                run.cached is not None,
-                run.published_row_count,
-                run.cached.run_id if run.cached else run.id,
-            )
+        finally:
+            if run.persisted and run.catalog is not None:
+                with CONNECTION_LOCK:
+                    ACTIVE_RUNS.discard((run.catalog, run.id))
+
+    run.log(
+        "Run completed in %d ms: cached=%s rows=%d publication=%s",
+        run.duration_ms,
+        run.cached is not None,
+        run.published_row_count,
+        manifest.run_id,
+    )
+    return result
 
 
 def cleanup(run: AssquackRun) -> None:
-    """Apply staging and fragment retention after the run's outcome is known."""
-    if run.store is None:
-        return
-    try:
-        run.storage.cleanup(run.artifact, run.request.table)
-    except Exception:
-        _LOGGER.warning("Could not clean up run %s", run.run_id, exc_info=True)
-    finally:
-        if run.persisted and run.catalog is not None:
-            with CONNECTION_LOCK:
-                ACTIVE_RUNS.discard((run.catalog, run.id))
+    if run.store is not None and run.persisted:
+        run.storage.cleanup(run.request.table, run.id)

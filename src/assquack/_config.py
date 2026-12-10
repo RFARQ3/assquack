@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
 from typing import Literal, Self
 
@@ -167,10 +169,15 @@ class AssquackConfig(_ProcessSettings):
         return self.database_path
 
     @property
+    def database_id(self) -> str:
+        path = os.path.normcase(str(self.resolved_database_path.resolve()))
+        return hashlib.md5(path.encode()).hexdigest()
+
+    @property
     def resolved_temp_directory(self) -> Path:
         return self.duckdb.temp_directory or self.home / "tmp"
 
     @property
     def resolved_fragment_directory(self) -> Path:
         assert self.ingestion.fragment_directory is not None
-        return self.ingestion.fragment_directory
+        return self.ingestion.fragment_directory / f"database_id={self.database_id}"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,17 +29,40 @@ def test_run_records_publication_and_export_outcomes(tmp_path: Path):
     @asset("main.progress")
     async def source():
         with inspect_database(config) as connection:
-            assert connection.execute(
-                "SELECT status, export_status, outcome FROM assquack_meta.runs"
-            ).fetchone() == ("running", "unstarted", "running")
+            assert (
+                connection.execute(
+                    "SELECT pipeline_status FROM assquack_meta.runs"
+                ).fetchone()
+                is not None
+            )
+            row = connection.execute(
+                "SELECT pipeline_status FROM assquack_meta.runs"
+            ).fetchone()
+            assert row is not None
+            stages = json.loads(row[0])
+            assert stages["materialize"] == {"status": "running"}
+            assert stages["export"] == {"status": "unstarted"}
         await asyncio.sleep(0)
         return [{"id": 1}]
 
     asyncio.run(source(assquack_config=config))
     with inspect_database(config) as connection:
-        assert connection.execute(
-            "SELECT status, export_status, outcome FROM assquack_meta.runs"
-        ).fetchone() == ("success", "skipped", "success")
+        row = connection.execute(
+            "SELECT pipeline_status FROM assquack_meta.runs"
+        ).fetchone()
+        assert row is not None
+        stages = json.loads(row[0])
+        assert stages == {
+            name: {"status": "skipped" if name == "export" else "success"}
+            for name in (
+                "resolve",
+                "materialize",
+                "stage",
+                "publish",
+                "export",
+                "cleanup",
+            )
+        }
         columns = {
             row[0]
             for row in connection.execute("DESCRIBE assquack_meta.runs").fetchall()
@@ -89,18 +113,21 @@ def test_failed_stage_is_recorded_without_losing_the_published_table(
 
     with inspect_database(config) as connection:
         row = connection.execute(
-            "SELECT export_status, outcome, failed_stage, error_type, "
-            "error_message, status FROM assquack_meta.runs "
+            "SELECT pipeline_status FROM assquack_meta.runs "
             "ORDER BY runtime DESC LIMIT 1"
         ).fetchone()
-        assert row == (
-            "failed" if failed_stage == "export" else "unstarted",
-            "failed",
-            failed_stage,
-            "RuntimeError",
-            str(failure),
-            "success" if failed_stage == "export" else "failed",
-        )
+        assert row is not None
+        stages = json.loads(row[0])
+        assert stages[failed_stage] == {
+            "status": "failed",
+            "error_type": "RuntimeError",
+            "error_message": str(failure),
+        }
+        assert stages["cleanup"] == {"status": "success"}
+        if failed_stage == "export":
+            assert stages["publish"] == {"status": "success"}
+        else:
+            assert stages["export"] == {"status": "skipped"}
         assert connection.execute("SELECT id FROM main.progress").fetchall() == [
             (2 if failed_stage == "export" else 1,)
         ]
@@ -244,18 +271,18 @@ def test_final_state_save_failure_does_not_report_a_successful_call(
         asyncio.run(source(assquack_config=config))
     assert raised.value is failure
     with inspect_database(config) as connection:
-        assert connection.execute(
-            "SELECT status, outcome, error_type, error_message, "
-            "export_status, failed_stage "
-            "FROM assquack_meta.runs"
-        ).fetchone() == (
-            "success",
-            "failed",
-            "RuntimeError",
-            str(failure),
-            "skipped",
-            None,
-        )
+        row = connection.execute(
+            "SELECT pipeline_status FROM assquack_meta.runs"
+        ).fetchone()
+        assert row is not None
+        stages = json.loads(row[0])
+        assert stages["publish"] == {"status": "success"}
+        assert stages["export"] == {"status": "skipped"}
+        assert stages["cleanup"] == {
+            "status": "failed",
+            "error_type": "RuntimeError",
+            "error_message": str(failure),
+        }
         assert connection.execute("SELECT id FROM main.progress").fetchall() == [(1,)]
     assert not ACTIVE_RUNS
 
@@ -379,8 +406,8 @@ def test_retained_result_export_records_the_run_that_now_occupies_the_table(
     assert duckdb.read_parquet(path).project("id").fetchall() == [(2,), (2,)]
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT request_id, run_id, row_count FROM assquack_meta.exports"
-        ).fetchone() == (current_manifest.request_id, current_manifest.run_id, 2)
+            "SELECT run_id, file_details FROM assquack_meta.exports"
+        ).fetchone() == (current_manifest.run_id, "{}")
 
 
 def test_publication_pointer_failure_rolls_back_table_and_success_metadata(
@@ -408,10 +435,11 @@ def test_publication_pointer_failure_rolls_back_table_and_success_metadata(
     with inspect_database(config) as connection:
         assert connection.execute("SELECT id FROM main.progress").fetchall() == [(1,)]
         assert connection.execute(
-            "SELECT run_id FROM assquack_meta.assets"
+            "SELECT latest_published_run_id FROM assquack_meta.assets"
         ).fetchone() == (first_manifest.run_id,)
         assert connection.execute(
-            "SELECT status, materialized_at FROM assquack_meta.runs WHERE run_id != ?",
+            "SELECT pipeline_status->'publish'->>'status', materialized_at "
+            "FROM assquack_meta.runs WHERE run_id != ?",
             [first_manifest.run_id],
         ).fetchone() == ("failed", None)
 
@@ -434,9 +462,16 @@ def test_interrupted_call_preserves_its_committed_publication(
     first = asyncio.run(source(assquack_config=config))
     first_manifest = first.manifest
     with inspect_database(config) as connection:
+        row = connection.execute(
+            "SELECT pipeline_status FROM assquack_meta.runs"
+        ).fetchone()
+        assert row is not None
+        stages = json.loads(row[0])
+        stages["export"] = {"status": export_status}
+        stages["cleanup"] = {"status": "unstarted"}
         connection.execute(
-            "UPDATE assquack_meta.runs SET outcome = 'running', export_status = ?",
-            [export_status],
+            "UPDATE assquack_meta.runs SET pipeline_status = ?",
+            [json.dumps(stages)],
         )
 
     cached = asyncio.run(source.cache_first()(assquack_config=config))
@@ -444,14 +479,18 @@ def test_interrupted_call_preserves_its_committed_publication(
     assert cached.cached and cached_manifest.run_id == first_manifest.run_id
     assert calls == 1
     with inspect_database(config) as connection:
-        assert connection.execute(
-            "SELECT status, outcome, export_status, failed_stage, error_type, error "
-            "FROM assquack_meta.runs"
-        ).fetchone() == (
-            "success",
-            "failed",
-            "failed" if export_status == "running" else export_status,
-            "export" if export_status == "running" else None,
-            "InterruptedRun",
-            None,
+        row = connection.execute(
+            "SELECT pipeline_status FROM assquack_meta.runs WHERE run_id = ?",
+            [first_manifest.run_id],
+        ).fetchone()
+        assert row is not None
+        stages = json.loads(row[0])
+        assert stages["publish"] == {"status": "success"}
+        assert stages["cleanup"]["status"] == "failed"
+        assert stages["cleanup"]["error_type"] == "InterruptedRun"
+        expected = {"running": "failed", "unstarted": "skipped"}.get(
+            export_status, export_status
         )
+        assert stages["export"]["status"] == expected
+        if export_status == "running":
+            assert stages["export"]["error_type"] == "InterruptedRun"

@@ -126,10 +126,11 @@ def test_nested_child_task_and_cross_database_native_join(tmp_path):
         (1, "Engineering")
     ]
     assert duckdb.sql(
-        "SELECT count(*) FROM people.assquack_meta.runs WHERE status='success'"
+        "SELECT count(*) FROM people.assquack_meta.runs WHERE materialized_at"
+        " IS NOT NULL"
     ).fetchone() == (1,)
     assert duckdb.sql(
-        "SELECT count(*) FROM work.assquack_meta.runs WHERE status='success'"
+        "SELECT count(*) FROM work.assquack_meta.runs WHERE materialized_at IS NOT NULL"
     ).fetchone() == (2,)
 
 
@@ -165,7 +166,8 @@ def test_cancelled_capture_preserves_other_publication_and_previous_table(tmp_pa
 
     asyncio.run(asyncio.wait_for(run(), 5))
     assert duckdb.sql(
-        "SELECT status FROM one.assquack_meta.runs ORDER BY runtime"
+        "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' ELSE "
+        "'failed' END FROM one.assquack_meta.runs ORDER BY runtime"
     ).fetchall() == [("success",), ("failed",)]
 
 
@@ -191,7 +193,8 @@ def test_publication_failure_rolls_back_only_its_destination(tmp_path, monkeypat
     assert duckdb.sql("SELECT id FROM one.main.items").fetchone() == (1,)
     assert duckdb.sql("SELECT id FROM two.main.items").fetchone() == (2,)
     assert duckdb.sql(
-        "SELECT status FROM one.assquack_meta.runs ORDER BY runtime"
+        "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' ELSE "
+        "'failed' END FROM one.assquack_meta.runs ORDER BY runtime"
     ).fetchall() == [("success",), ("failed",)]
 
 

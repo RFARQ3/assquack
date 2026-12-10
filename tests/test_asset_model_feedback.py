@@ -3,7 +3,6 @@ import importlib
 from datetime import timedelta
 from pathlib import Path
 
-import duckdb
 import pytest
 
 from assquack import (
@@ -79,7 +78,7 @@ def test_retained_staging_query_never_rereads_raw_fragments(tmp_path):
     assert relation.fetchall() == [(1,)]
 
 
-def test_missing_staging_is_not_reported_as_retention_expiry(tmp_path):
+def test_missing_staging_reports_artifact_unavailable(tmp_path):
     @asset("main.orders", config=AssquackConfig(home=tmp_path))
     def orders():
         return [{"value": 1}]
@@ -89,7 +88,7 @@ def test_missing_staging_is_not_reported_as_retention_expiry(tmp_path):
     assert incoming is not None and incoming.staging_table is not None
     with result.asset.store.connection() as connection:
         connection.execute(f"DROP TABLE {incoming.staging_table.sql}")
-    with pytest.raises(duckdb.CatalogException):
+    with pytest.raises(ArtifactExpiredError):
         asyncio.run(incoming.query())
 
 
@@ -172,7 +171,14 @@ def test_asset_name_is_stable_and_operations_are_recorded_on_requests_and_runs(
         for table in ("requests", "runs"):
             assert set(
                 connection.execute(
-                    f"SELECT asset_name, operation_name FROM assquack_meta.{table}"
+                    "SELECT a.asset_name, q.operation_name FROM "
+                    "assquack_meta.requests q JOIN assquack_meta.assets a "
+                    "USING (asset_id)"
+                    if table == "requests"
+                    else "SELECT a.asset_name, q.operation_name "
+                    "FROM assquack_meta.runs r JOIN assquack_meta.requests q "
+                    "USING (request_id) JOIN assquack_meta.assets a "
+                    "ON a.asset_id = r.asset_id"
                 ).fetchall()
             ) == {("orders", "orders"), ("orders", "deltas")}
 
@@ -192,7 +198,6 @@ def test_request_identity_distinguishes_destinations_and_preserves_defaults(tmp_
         orders.with_options(name="other"),
         orders.with_options(operation_name="full"),
         orders.with_arguments(value=2),
-        orders.with_options(config=AssquackConfig(home=tmp_path / "other")),
     ]
     assert all(
         item.request((), {}).request_id != original.request_id for item in variants
@@ -263,12 +268,12 @@ def test_overlapping_first_writers_cannot_rename_the_published_asset(tmp_path):
 
         pending = asyncio.create_task(slow())
         await started.wait()
-        current = await fast()
-        release.set()
         with pytest.raises(AssetNameConflictError):
-            await pending
-        assert current.asset.name == "fast"
-        assert (await current.asset.query("SELECT value")).fetchall() == [(2,)]
+            await fast()
+        release.set()
+        current = await pending
+        assert current.asset.name == "slow"
+        assert (await current.asset.query("SELECT value")).fetchall() == [(1,)]
 
     asyncio.run(run())
 

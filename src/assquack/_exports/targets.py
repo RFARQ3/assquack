@@ -42,8 +42,8 @@ def parse_export_targets(
     if explicit_format is not None and additional:
         raise ExportError("An explicit format cannot be combined with pipe syntax.")
 
-    if first.startswith("mad://"):
-        suffix = PurePosixPath(first.removeprefix("mad://")).suffix.lower()
+    if first.startswith("assquack://"):
+        suffix = PurePosixPath(first.removeprefix("assquack://")).suffix.lower()
     elif "://" in first:
         parsed = urlsplit(first)
         if parsed.query or parsed.fragment:
@@ -71,18 +71,17 @@ def parse_export_targets(
         raise ExportError("An export declaration cannot repeat a format.")
 
     targets: list[ExportTarget] = []
-    for index, format_name in enumerate(formats):
+    for format_name in formats:
         uri = f"{stem}.{format_name}"
-        role = "default" if index == 0 else "legacy"
         options = _FORMAT_OPTIONS[format_name].copy()
-        if uri.startswith("mad://"):
-            relative_path = uri.removeprefix("mad://").lstrip("/")
+        if uri.startswith("assquack://"):
+            relative_path = uri.removeprefix("assquack://").lstrip("/")
         elif (
             "://" in uri
             or PurePosixPath(uri).is_absolute()
             or PureWindowsPath(uri).is_absolute()
         ):
-            targets.append(ExportTarget(alias, uri, uri, format_name, role, options))
+            targets.append(ExportTarget(alias, uri, uri, format_name, options))
             continue
         else:
             relative_path = uri
@@ -94,7 +93,7 @@ def parse_export_targets(
         )
         targets.append(
             ExportTarget(
-                alias, f"mad://{relative_path}", resolved, format_name, role, options
+                alias, f"assquack://{relative_path}", resolved, format_name, options
             )
         )
     return tuple(targets)

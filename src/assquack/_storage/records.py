@@ -7,11 +7,9 @@ from pathlib import Path
 @dataclass(frozen=True, slots=True)
 class RequestRecord:
     request_id: str
-    asset_name: str
+    asset_id: str
     operation_name: str
     definition_signature: str
-    schema_name: str
-    table_name: str
     materialization_mode: str
 
 

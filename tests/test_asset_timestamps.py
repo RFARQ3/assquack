@@ -25,11 +25,9 @@ def test_fresh_schema_defines_nullable_publication_dates(tmp_path: Path) -> None
         }
         assert columns == {
             "request_id": ("VARCHAR", "NO"),
-            "asset_name": ("VARCHAR", "NO"),
+            "asset_id": ("VARCHAR", "NO"),
             "operation_name": ("VARCHAR", "NO"),
             "definition_signature": ("VARCHAR", "YES"),
-            "schema_name": ("VARCHAR", "NO"),
-            "table_name": ("VARCHAR", "NO"),
             "materialization_mode": ("VARCHAR", "NO"),
             "first_materialized_at": ("TIMESTAMP WITH TIME ZONE", "YES"),
             "last_materialized_at": ("TIMESTAMP WITH TIME ZONE", "YES"),
@@ -96,7 +94,8 @@ def test_publication_dates_ignore_failed_attempts_and_cache(tmp_path: Path) -> N
     with inspect_database(config) as db:
         assert db.execute("SELECT id FROM main.orders").fetchall() == [(2,)]
         assert db.execute(
-            "SELECT count(*) FROM assquack_meta.runs WHERE status = 'failed' "
+            "SELECT count(*) FROM assquack_meta.runs WHERE materialized_at IS"
+            " NULL AND contains(CAST(pipeline_status AS VARCHAR), 'failed') "
             "AND materialized_at IS NULL"
         ).fetchone() == (2,)
 
@@ -137,7 +136,10 @@ def test_publication_rollback_reverts_table_and_dates(
                 "WHERE table_schema = 'main' AND table_name = 'orders'"
             ).fetchone() == (0,)
         assert db.execute(
-            "SELECT status, CAST(materialized_at AS VARCHAR) FROM assquack_meta.runs "
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END, CAST(materialized_at AS VARCHAR) "
+            "FROM assquack_meta.runs "
             "ORDER BY runtime DESC LIMIT 1"
         ).fetchone() == ("failed", None)
 
@@ -161,5 +163,8 @@ def test_export_failure_preserves_successful_publication(
     with inspect_database(config) as db:
         assert db.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
         assert db.execute(
-            "SELECT status, CAST(materialized_at AS VARCHAR) FROM assquack_meta.runs"
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END, CAST(materialized_at AS VARCHAR) "
+            "FROM assquack_meta.runs"
         ).fetchone() == ("success", dates[0])

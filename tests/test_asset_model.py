@@ -40,11 +40,8 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
     identity = json.dumps(
         {
             "function": f"{orders.fn.__module__}.{orders.fn.__qualname__}",
-            "name": "acme.orders_east",
+            "asset_id": request.asset_id,
             "operation_name": "acme.orders_east",
-            "database_path": str(config.resolved_database_path.resolve()),
-            "schema_name": "acme",
-            "table_name": "orders_east",
             "mode": "replace",
             "arguments": {"customer": "acme", "region": "east"},
         },
@@ -52,7 +49,7 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
         sort_keys=True,
         separators=(",", ":"),
     )
-    assert request.request_id == hashlib.sha256(identity.encode()).hexdigest()
+    assert request.request_id == hashlib.md5(identity.encode()).hexdigest()
     assert not config.resolved_database_path.exists()
     assert hasattr(orders, "query") and not hasattr(orders, "exists")
     published = asyncio.run(derived(region="east"))
@@ -76,7 +73,7 @@ def test_asset_manifest_is_current_but_incoming_artifact_is_original(tmp_path):
     first = asyncio.run(orders(1))
     original = first.manifest
     incoming = first.incoming_artifact
-    assert incoming is not None and incoming.complete and incoming.owned
+    assert incoming is not None and incoming.complete
     assert incoming.data is None and incoming.staging_table is not None
     second = asyncio.run(orders(2))
     assert first.asset.manifest == second.manifest
@@ -93,14 +90,12 @@ def test_asset_manifest_is_current_but_incoming_artifact_is_original(tmp_path):
     assert placeholder.run_id is None and placeholder.row_count is None
     assert placeholder.store is None and placeholder.staging_table is None
     assert placeholder.directory is None and placeholder.fragments == []
-    assert (
-        placeholder.data is None and not placeholder.complete and not placeholder.owned
-    )
+    assert placeholder.data is None and not placeholder.complete
     assert asyncio.run(placeholder.query("invalid SQL is not executed")) is None
     assert not incoming.cached
     with inspect_database(config) as connection:
         assert connection.execute(
-            "SELECT count(*) FROM assquack_meta.runs"
+            "SELECT count(*) FROM assquack_meta.runs WHERE materialized_at IS NOT NULL"
         ).fetchone() == (2,)
         assert connection.execute(
             "SELECT count(*) FROM information_schema.tables "
@@ -168,7 +163,7 @@ def test_failed_collector_keeps_evidence_without_claiming_complete_count(
         asyncio.run(source())
     incoming = attempts[0].artifact
     assert closed == [True]
-    assert incoming.owned and not incoming.complete
+    assert incoming.fragments and not incoming.complete
     assert incoming.row_count is None
     assert incoming.fragments and incoming.directory.exists()
     with inspect_database(config) as connection:
@@ -266,14 +261,18 @@ def test_asset_exists_checks_current_publication_success_not_result_run(
     second = asyncio.run(orders(2))
     with first.asset.store.connection() as connection:
         connection.execute(
-            "UPDATE assquack_meta.runs SET status=? WHERE run_id=?",
+            "UPDATE assquack_meta.runs SET "
+            "pipeline_status=json_merge_patch(pipeline_status, "
+            "json_object('publish', json_object('status', ?))) WHERE run_id=?",
             [status, first.run_id],
         )
     assert first.asset.exists()
     assert first.run_id != second.run_id
     with first.asset.store.connection() as connection:
         connection.execute(
-            "UPDATE assquack_meta.runs SET status=? WHERE run_id=?",
+            "UPDATE assquack_meta.runs SET "
+            "pipeline_status=json_merge_patch(pipeline_status, "
+            "json_object('publish', json_object('status', ?))) WHERE run_id=?",
             [status, second.run_id],
         )
     assert not first.asset.exists()

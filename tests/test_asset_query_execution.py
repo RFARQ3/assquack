@@ -92,7 +92,7 @@ def test_snapshot_query_materializes_missing_base_then_publishes(tmp_path):
             (2,),
         ]
         assert connection.sql(
-            "SELECT count(*) FROM assquack_meta.runs WHERE status='success'"
+            "SELECT count(*) FROM assquack_meta.runs WHERE materialized_at IS NOT NULL"
         ).fetchone() == (2,)
 
 

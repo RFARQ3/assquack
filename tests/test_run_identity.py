@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import duckdb
 import pytest
 
-from assquack import AssquackConfig, RetentionPolicy, asset
+from assquack import AssquackConfig, IngestionConfig, RetentionPolicy, asset
 from assquack._storage.fragment_writer import fragment_run_directory
 from database_helpers import inspect_database
 
@@ -74,8 +74,8 @@ def test_run_identity_matches_persisted_runtime_and_fragments(
         )
     )
     repeated_manifest = repeated.manifest
-    assert repeated_manifest.run_id != first_manifest.run_id
-    assert repeated_manifest.request_id != first_manifest.request_id
+    assert repeated_manifest.run_id == first_manifest.run_id
+    assert repeated_manifest.request_id == first_manifest.request_id
     assert (
         first_manifest.run_id
         == hashlib.md5(
@@ -175,6 +175,7 @@ def test_duplicate_identity_preserves_existing_run(
             assert connection.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
 
     if not failed:
+        run_clock.now.return_value += timedelta(microseconds=1)
         cached = asyncio.run(orders.cache_first()(assquack_config=config))
         cached_manifest = cached.manifest
         assert cached.cached
@@ -189,8 +190,10 @@ def test_duplicate_identity_preserves_existing_run(
     assert calls == 2
 
 
-def test_existing_fragment_directory_is_never_overwritten(
-    tmp_path: Path, run_clock: Mock
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("custom_root", [False, True])
+def test_matching_runs_in_separate_databases_have_isolated_fragments(
+    tmp_path: Path, run_clock: Mock, failed: bool, custom_root: bool
 ) -> None:
     calls = 0
 
@@ -198,37 +201,51 @@ def test_existing_fragment_directory_is_never_overwritten(
     async def orders() -> list[dict[str, int]]:
         nonlocal calls
         calls += 1
+        if failed and calls == 2:
+            raise RuntimeError("synthetic failure")
         return [{"id": calls}]
 
-    config = AssquackConfig(
-        retention=RetentionPolicy(successful_fragment_runs=1), home=tmp_path
+    fragment_root = tmp_path / "shared" if custom_root else None
+    first_config = AssquackConfig(
+        database_path=tmp_path / "current.duckdb",
+        ingestion=IngestionConfig(fragment_directory=fragment_root),
+        attachment_name="current",
+        retention=RetentionPolicy(successful_fragment_runs=1),
     )
-    first = asyncio.run(orders(assquack_config=config))
-    first_manifest = first.manifest
-    run_clock.now.return_value += timedelta(microseconds=1)
-    orphan_id = hashlib.md5(
-        f"{first_manifest.request_id}:2026-10-22T01:02:03.456790+00:00".encode()
-    ).hexdigest()
-    directory = fragment_run_directory(
-        config.resolved_fragment_directory,
-        "main.orders",
-        first_manifest.request_id,
-        orphan_id,
+    second_config = AssquackConfig(
+        database_path=tmp_path / "candidate.duckdb",
+        ingestion=IngestionConfig(fragment_directory=fragment_root),
+        attachment_name="candidate",
+        retention=RetentionPolicy(successful_fragment_runs=0, failed_fragment_runs=0),
     )
-    directory.mkdir(parents=True)
-    fragment = directory / "fragment=000000.ndjson"
-    fragment.write_bytes(b"preserve this evidence\n")
+    first = asyncio.run(orders(assquack_config=first_config))
+    first_directory = first.incoming_artifact.directory
+    assert first_directory is not None
+    files = {path.name: path.read_bytes() for path in first_directory.iterdir()}
 
-    with pytest.raises(FileExistsError):
-        asyncio.run(orders(assquack_config=config))
-    assert calls == 1
-    assert fragment.read_bytes() == b"preserve this evidence\n"
-    assert list(directory.iterdir()) == [fragment]
-    with inspect_database(config) as connection:
+    # Equal timestamps exercise path isolation, not real-clock collision frequency.
+    if failed:
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            asyncio.run(orders(assquack_config=second_config))
+    else:
+        second = asyncio.run(orders(assquack_config=second_config))
+        assert second.run_id == first.run_id
+        assert second.manifest.request_id == first.manifest.request_id
+    assert calls == 2
+    assert (
+        first_config.ingestion.fragment_directory
+        == second_config.ingestion.fragment_directory
+    )
+    assert first_config.database_id != second_config.database_id
+    assert files == {path.name: path.read_bytes() for path in first_directory.iterdir()}
+    second_directory = fragment_run_directory(
+        second_config.resolved_fragment_directory,
+        "main.orders",
+        first.manifest.request_id,
+        first.run_id,
+    )
+    assert not second_directory.exists()
+    with inspect_database(second_config) as connection:
         assert connection.execute(
-            "SELECT status, runtime = ? FROM assquack_meta.runs WHERE run_id = ?",
-            [run_clock.now.return_value, orphan_id],
-        ).fetchone() == ("failed", True)
-        assert connection.execute(
-            "SELECT id, _qa_run_id FROM main.orders"
-        ).fetchall() == [(1, first_manifest.run_id)]
+            "SELECT run_id FROM assquack_meta.runs"
+        ).fetchall() == [(first.run_id,)]

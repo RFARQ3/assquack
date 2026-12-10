@@ -19,8 +19,8 @@ from database_helpers import inspect_database
     "alias,stem",
     [
         ("orders.parquet|csv|json", "orders"),
-        ("mad://orders.parquet|csv|json", "orders"),
-        ("mad://bronze/orders.parquet|csv|json", "bronze/orders"),
+        ("assquack://orders.parquet|csv|json", "orders"),
+        ("assquack://bronze/orders.parquet|csv|json", "bronze/orders"),
         ("parquet|csv|json", "customer_summary"),
         ("orders|csv|json", "orders"),
     ],
@@ -30,9 +30,8 @@ def test_pipe_aliases_expand_in_order(tmp_path: Path, alias: str, stem: str) -> 
         alias, asset_name="customer_summary", base_uri=str(tmp_path / "exports")
     )
     assert [t.format for t in targets] == ["parquet", "csv", "json"]
-    assert [t.role for t in targets] == ["default", "legacy", "legacy"]
     assert [t.logical_uri for t in targets] == [
-        f"mad://{stem}.{fmt}" for fmt in ("parquet", "csv", "json")
+        f"assquack://{stem}.{fmt}" for fmt in ("parquet", "csv", "json")
     ]
     assert [t.resolved_uri for t in targets] == [
         str(Path(str(tmp_path / "exports")) / f"{stem}.{fmt}")
@@ -78,8 +77,9 @@ def test_invalid_declarations_fail_before_extraction(
             0,
         )
         assert db.execute(
-            "SELECT status, outcome, failed_stage, error_type FROM assquack_meta.runs"
-        ).fetchone() == ("failed", "failed", "resolve", "ExportError")
+            "SELECT pipeline_status->>'$.resolve.status', "
+            "pipeline_status->>'$.resolve.error_type' FROM assquack_meta.runs"
+        ).fetchone() == ("failed", "ExportError")
 
 
 @pytest.mark.parametrize("format_name", ["csv", "json", "parquet"])
@@ -89,7 +89,7 @@ def test_structured_extensionless_alias(tmp_path: Path, format_name: str) -> Non
         asset_name="orders",
         base_uri=str(tmp_path / "exports"),
     )
-    assert target.logical_uri == f"mad://bronze/orders.{format_name}"
+    assert target.logical_uri == f"assquack://bronze/orders.{format_name}"
     assert target.format == format_name
 
 
@@ -123,20 +123,17 @@ def test_actual_formats_contents_manifests_and_cache(
         ).fetchall()
         assert parquet_rows == [(r["id"], r["text"], r["optional"]) for r in rows]
         manifests = db.execute(
-            "SELECT format, role, row_count, options_json, run_id "
+            "SELECT format, file_details, options_json, run_id "
             "FROM assquack_meta.exports ORDER BY created_at"
         ).fetchall()
-    assert [(r[0], r[1], r[2]) for r in manifests] == [
-        ("parquet", "default", 2),
-        ("csv", "legacy", 2),
-        ("json", "legacy", 2),
-    ]
-    assert [json.loads(r[3]) for r in manifests] == [
+    assert [r[0] for r in manifests] == ["parquet", "csv", "json"]
+    assert [json.loads(r[1]) for r in manifests] == [{}, {}, {}]
+    assert [json.loads(r[2]) for r in manifests] == [
         {},
         {"header": True},
         {"array": False},
     ]
-    assert {r[4] for r in manifests} == {result_manifest.run_id}
+    assert {r[3] for r in manifests} == {result_manifest.run_id}
 
     json_rows = [
         json.loads(line)
@@ -191,9 +188,11 @@ def test_partial_failure_keeps_only_completed_manifests_and_retries(
         asyncio.run(orders.cache_first()(assquack_config=config))
     with inspect_database(config) as db:
         assert db.execute("SELECT id FROM main.orders").fetchall() == [(1,)]
-        assert db.execute("SELECT status FROM assquack_meta.runs").fetchall() == [
-            ("success",)
-        ]
+        assert db.execute(
+            "SELECT CASE WHEN materialized_at IS NOT NULL THEN 'success' WHEN"
+            " contains(CAST(pipeline_status AS VARCHAR), 'failed') THEN "
+            "'failed' ELSE 'running' END FROM assquack_meta.runs"
+        ).fetchall() == [("success",)]
         expected = (
             [("parquet",)] if failure_format == "csv" else [("parquet",), ("csv",)]
         )
@@ -274,7 +273,9 @@ def test_empty_extraction_writes_all_formats(tmp_path: Path) -> None:
         assert len(list(csv.reader(file))) == 1
     with inspect_database(config) as db:
         assert db.execute(
-            "SELECT count(*) FROM assquack_meta.exports WHERE row_count = 0"
+            "SELECT count(*) FROM assquack_meta.exports e JOIN "
+            "assquack_meta.runs r USING (run_id) WHERE r.published_row_count "
+            "= 0"
         ).fetchone() == (3,)
 
 

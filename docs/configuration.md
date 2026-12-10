@@ -118,8 +118,11 @@ argument, and asset authors should not choose database placement for the common
 case. Each config resolves one database path as its write destination. Multiple
 configs can attach their databases under distinct names on the shared engine.
 
-The default fragment directory is `<database-directory>/fragments`. It stays
-local and does not follow the asset's export destination.
+The default fragment root is `<database-directory>/fragments`. Assquack adds
+`database_id=<id>` beneath this root to isolate each database's captures.
+`config.database_id` hashes the normalized absolute database path;
+`config.resolved_fragment_directory` includes that namespace. Fragments stay
+local and do not follow the asset's export destination.
 
 ## Local Storage Defaults
 
@@ -154,7 +157,8 @@ or read-only.
 
 `ingestion.fragment_directory` controls the local filesystem root for NDJSON
 working fragments. It defaults beside the DuckDB database and is independent of
-export aliases and export base URIs.
+export aliases and export base URIs. It is the base directory; the resolved
+directory adds `database_id=<id>` for both default and explicitly configured roots.
 
 `ingestion.fragment_target_mb` defaults to `64.0` decimal megabytes:
 **1 MB = 1,000,000 bytes**, not MiB. The 64 MB target avoids tiny files without
@@ -224,8 +228,9 @@ remove the maintained table, metadata or exports. See the
 
 Each new run saves its selected configuration as nested JSON in
 `assquack_meta.runs.config`. Home, database, fragment and temporary storage paths
-are saved as absolute paths after applying defaults. Cleanup reads that run's
-saved fragment directory, without reloading current settings. Other values, such
+are saved as absolute paths after applying defaults. The saved fragment directory
+is the effective directory including `database_id=<id>`. Cleanup reads it
+directly, without reloading current settings or adding another namespace. Other values, such
 as a relative export URI, remain as configured; this is not a snapshot of DuckDB's
 live settings or resolved export credentials. Private export runtime state is not
 serialized. Cache hits reuse an existing publication and do not create a new
@@ -339,7 +344,7 @@ result = await orders(assquack_config=config)
 ```
 
 The destination resolves the declaration and writes pipe formats in declaration
-order. Relative and `mad://` aliases resolve under its base; absolute paths and concrete URIs keep their
+order. Relative and `assquack://` aliases resolve under its base; absolute paths and concrete URIs keep their
 location. Resolution freezes the actual write path before cache lookup or writing.
 Changing the destination or its credentials between runs changes the fingerprint,
 so a previous export does not satisfy the new configuration. See
@@ -597,3 +602,17 @@ configuration inputs as any other Python runtime.
   and belong in configuration.
 - [Overview](overview.md): the framework-agnostic design stance.
 - [Roadmap](roadmap.md): configuration work in the MVP phases.
+
+## Recorded configuration changes
+
+`assets.config` records the last-used configuration. A later call with different
+configuration warns with the changed setting names, uses the selected config,
+and updates that record. `runs.config` remains the snapshot for each execution.
+These settings do not contribute to request identity or independently invalidate
+cached publication. Existing shared DuckDB connection constraints still apply:
+recording a changed config does not bypass engine validation or reconfigure an
+already attached engine. Change deployment-level engine settings between processes.
+
+Requesting an automatic export without a configured destination raises
+`ExportError` during resolution, before ingestion. No export declaration means
+no automatic export is requested.

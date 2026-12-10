@@ -29,15 +29,13 @@ def resolve(
     request = run.request
     run.log("Asset resolved; checking publication cache")
     with run.storage.connection() as connection:
-        run.storage.check_asset_name(request.table, request.asset_name)
+        run.storage.register_asset(request)
         run.storage.save_request(
             RequestRecord(
                 request.request_id,
-                request.asset_name,
+                request.asset_id,
                 request.operation_name,
                 request.definition_signature,
-                request.table.schema_name,
-                request.table.table_name,
                 request.mode,
             )
         )
@@ -61,12 +59,12 @@ def resolve(
                 run.log("Cache miss: materialization required")
         else:
             run.log("Cache disabled: materialization required")
+        # Every call records its own diagnostics, including cache-hit exports.
+        # Cached calls still point exports and results at the original publication.
+        run.storage.start_run(run)
+        run.persisted = True
+        ACTIVE_RUNS.add((run.catalog, run.id))
         if run.cached is None:
-            run.storage.start_run(
-                run.id, request.request_id, run.runtime, request.table, run.config
-            )
-            run.persisted = True
-            ACTIVE_RUNS.add((run.catalog, run.id))
             run.artifact.staging_table = TableReference(
                 "assquack_stage", f"shaped_{run.id}", run.catalog
             )

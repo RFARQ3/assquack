@@ -302,7 +302,8 @@ def test_export_retries_preserve_materialization_and_partial_successes(
             "current_timestamp - INTERVAL '30 minutes'"
         )
         original_run = db.execute(
-            "SELECT to_json(r) FROM assquack_meta.runs r"
+            "SELECT to_json(r) FROM assquack_meta.runs r WHERE "
+            "materialized_at IS NOT NULL"
         ).fetchall()
         original_exports = db.execute(
             "SELECT to_json(e) FROM assquack_meta.exports e"
@@ -324,7 +325,10 @@ def test_export_retries_preserve_materialization_and_partial_successes(
     assert result.cached and calls == 1
     with inspect_database(config) as db:
         assert (
-            db.execute("SELECT to_json(r) FROM assquack_meta.runs r").fetchall()
+            db.execute(
+                "SELECT to_json(r) FROM assquack_meta.runs r "
+                "WHERE materialized_at IS NOT NULL"
+            ).fetchall()
             == original_run
         )
         exports = db.execute(
