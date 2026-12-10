@@ -75,19 +75,15 @@ async def run_pipeline(request: AssquackRequest) -> AssquackResult:
                 if name != "cleanup" and outcome["status"] == "unstarted":
                     outcome["status"] = "skipped"
             with run.stage("cleanup"):
-                try:
-                    cleanup(run)
-                except BaseException as pruning_error:
-                    try:
-                        resources.close()
-                    except BaseException as release_error:
-                        pruning_error.add_note(
-                            f"Resource release also failed: {release_error}"
-                        )
-                    raise
-                else:
-                    resources.close()
+                cleanup(run)
+                resources.close()
         except BaseException as cleanup_error:
+            # Entering the stage writes diagnostics and can fail before cleanup
+            # starts. Release resources even then, keeping the first error.
+            try:
+                resources.close()
+            except BaseException as release_error:
+                cleanup_error.add_note(f"Resource release also failed: {release_error}")
             if failure is None:
                 raise
             failure.add_note(

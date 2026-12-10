@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 import assquack._pipeline as pipeline
 from assquack import AssquackConfig, asset
 from assquack._run import ACTIVE_RUNS
+from assquack._storage.database import CONNECTION_LOCK
 from assquack._store import AssquackStore
 from database_helpers import inspect_database
 
@@ -273,3 +275,91 @@ def test_export_and_cleanup_failures_preserve_both_diagnostics_and_original_erro
             "SELECT latest_published_run_id FROM assquack_meta.assets"
         ).fetchone() == (run_id,)
     assert not ACTIVE_RUNS
+
+
+@pytest.mark.parametrize(
+    ("cached", "earlier_failure", "release_failure"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (True, False, True),
+    ],
+)
+def test_cleanup_entry_failure_releases_resources_and_preserves_original_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cached: bool,
+    earlier_failure: bool,
+    release_failure: bool,
+):
+    config = AssquackConfig(home=tmp_path, exports=str(tmp_path / "exports"))
+    cleanup_error = RuntimeError("cleanup start could not be saved")
+    export_error = ValueError("export failed first")
+    release_error = OSError("resource release failed too")
+
+    @asset("main.lifecycle", export="lifecycle.parquet")
+    def source():
+        return [{"id": 1}]
+
+    if cached:
+        asyncio.run(source(assquack_config=config))
+
+    original_resolve = pipeline.resolve
+    original_save = AssquackStore.save_run_state
+    resolved = []
+
+    def fail_release():
+        raise release_error
+
+    def capture_resources(run, resources):
+        original_resolve(run, resources)
+        resolved.append((run, resources))
+        if release_failure:
+            resources.callback(fail_release)
+
+    def save(store, run):
+        if run.pipeline_status["cleanup"]["status"] == "running":
+            raise cleanup_error
+        original_save(store, run)
+
+    def fail_export(run):
+        raise export_error
+
+    def acquire_from_another_thread():
+        acquired = CONNECTION_LOCK.acquire(timeout=1)
+        if acquired:
+            CONNECTION_LOCK.release()
+        return acquired
+
+    monkeypatch.setattr(pipeline, "resolve", capture_resources)
+    monkeypatch.setattr(AssquackStore, "save_run_state", save)
+    if earlier_failure:
+        monkeypatch.setattr(pipeline, "export", fail_export)
+
+    try:
+        expected = export_error if earlier_failure else cleanup_error
+        with pytest.raises(type(expected)) as raised:
+            asyncio.run(source.cache_first()(assquack_config=config))
+        assert raised.value is expected
+        run, _ = resolved[0]
+        assert (run.cached is not None) is cached
+        assert all(
+            destination._resolved is None for destination, _ in run.export_targets
+        )
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(acquire_from_another_thread).result()
+        assert run.pipeline_status["cleanup"] == {
+            "status": "failed",
+            "error_type": "RuntimeError",
+            "error_message": str(cleanup_error),
+        }
+        if earlier_failure:
+            assert any("Cleanup also failed" in note for note in export_error.__notes__)
+        if release_failure:
+            assert any(str(release_error) in note for note in cleanup_error.__notes__)
+        assert not ACTIVE_RUNS
+    finally:
+        # Keep a failing regression from leaking its lock into later tests.
+        for _, resources in resolved:
+            resources.close()

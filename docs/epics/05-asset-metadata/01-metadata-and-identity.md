@@ -318,6 +318,22 @@ Assquack Poetry environment:
 No live services, customer databases, credentials or .env files were accessed.
 No migration, deployment, commit or push is included.
 
+## PR review follow-up: cleanup entry failure
+
+Fix resource release when recording the start of cleanup fails. Release prepared
+exports and the cache-hit database lock even if the cleanup stage cannot start,
+while preserving the original exception. No metadata or public API changes.
+Completed on 2026-12-10. Four regression cases cover fresh execution, a cache
+hit, an earlier export failure and an additional resource-release failure.
+They verify prepared destinations are released and another thread can acquire
+the database lock.
+
+- Targeted lifecycle, run-stage and cache suite: 51 passed.
+- Independent reviewer lifecycle and run-stage suite: 36 passed.
+- Scoped Ruff lint/format and Pyright checks passed (0 errors, 0 warnings).
+- Git whitespace checks passed. Correctness and simplicity review approved.
+- Changes staged only; no commit, push or live-system changes.
+
 ## Related Docs
 
 - [Previous asset model scope](../04-asset-model/01-object-boundaries.md)
