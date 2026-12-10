@@ -257,8 +257,10 @@ successful and three failed fragment sets per destination table, shared across
 request identities. All four counts are [configurable](configuration.md#fragment-retention). Each run
 records its asset ID and selected config snapshot. Cleanup reads original absolute
 fragment roots from each run's config, so later configuration changes do not
-redirect deletion. It counts only directories or staging tables that actually
-exist. Names and table locations come from the linked asset record.
+redirect deletion. It lists remaining fragment run folders and matches them to
+eligible catalog records; it does not probe each historical run path. Skipped
+materializations are excluded. Only existing directories or staging tables count
+toward allowances. Names and table locations come from the linked asset record.
 
 Config snapshots contain resolved storage paths and omit private destination
 runtime state. Config changes warn and update assets.config; each run keeps its

@@ -276,11 +276,20 @@ at invocation exit, using that invocation's retention settings. Definitions writ
 The connection lock protects recovery and cleanup; DuckDB's attachment ownership
 excludes other process writers.
 
-Each run records its asset ID and original config. Cleanup uses the stored
-fragment root and matching run directories, checking existence before retention
-ranking. Missing directories do not consume slots. Failed deletion or resource
-release fails the cleanup stage and the execution; it does not undo publication.
-No ownership or pruning flags are persisted.
+Each run records its asset ID and original config. Cleanup lists the remaining
+run directories under saved fragment roots and matches them to eligible catalog
+runs before applying retention ordering. Skipped materializations are excluded;
+cache hits still recover and clean up earlier captures. Missing directories do
+not consume slots, and unknown or active runs are not selected for deletion.
+Failed deletion or resource release fails the cleanup stage and the execution;
+it does not undo publication. No ownership or pruning flags are persisted.
+
+Discovery lists each relevant asset location and its existing eligible request
+folders once, rather than probing a path for every historical run. Empty request
+folders left after pruning still need to be listed. Catalog queries still examine
+run history, and matching in memory scales with eligible records; this change
+reduces filesystem work rather than bounding all cleanup work independently of
+history.
 
 The policy applies to earlier runs recorded with the current metadata schema.
 Older pre-release databases without the required run fields need a fresh database

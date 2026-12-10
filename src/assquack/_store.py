@@ -343,6 +343,7 @@ class AssquackStore:
                    r.materialized_at IS NOT NULL AS published
             FROM {self._schema}.runs r JOIN {self._schema}.assets a USING (asset_id)
             WHERE a.schema_name = lower(?) AND a.table_name = lower(?)
+                AND (r.pipeline_status ->> '$.materialize.status') != 'skipped'
                 AND (r.run_id = ? OR (r.pipeline_status ->>
                 '$.cleanup.status') IN ('success', 'failed'))
                 ORDER BY coalesce(r.materialized_at, r.runtime) DESC,
@@ -359,16 +360,24 @@ class AssquackStore:
         current_run_id: str | None = None,
     ) -> list[FragmentRunRecord]:
         from assquack._storage.fragment_writer import fragment_run_directory
+        from assquack._storage.retention import existing_fragment_directories
 
-        kept = {True: 0, False: 0}
-        limits = {True: successful_runs, False: failed_runs}
-        obsolete: list[FragmentRunRecord] = []
+        candidates: dict[Path, tuple[FragmentRunRecord, bool]] = {}
         for run_id, request_id, name, root, published in self._retention_runs(
             table, current_run_id
         ):
             record = FragmentRunRecord(run_id, request_id, name, Path(root))
             directory = fragment_run_directory(record.root, name, request_id, run_id)
-            if not directory.exists():
+            candidates[directory] = (record, published)
+
+        # List the remaining folders once, then apply catalog ordering only to
+        # runs that still have fragments. Pruned history needs no existence probes.
+        existing = existing_fragment_directories(candidates)
+        kept = {True: 0, False: 0}
+        limits = {True: successful_runs, False: failed_runs}
+        obsolete: list[FragmentRunRecord] = []
+        for directory, (record, published) in candidates.items():
+            if directory not in existing:
                 continue
             kept[published] += 1
             if kept[published] > limits[published]:

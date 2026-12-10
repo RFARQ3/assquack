@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 
 from assquack._config import RetentionPolicy
@@ -53,6 +54,25 @@ def _reject_redirected_path(path: Path) -> None:
             getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
             raise ValueError(f"Refusing redirected fragment path: {part}")
+
+
+def existing_fragment_directories(directories: Iterable[Path]) -> set[Path]:
+    """List eligible request folders without probing every historical run path."""
+    requests = {directory.parent for directory in directories}
+    existing: set[Path] = set()
+    for asset in {request.parent for request in requests}:
+        try:
+            _reject_redirected_path(asset)
+        except FileNotFoundError:
+            continue
+        for request in asset.iterdir():
+            if request not in requests:
+                continue
+            # Only visit locations belonging to eligible catalog runs. Unknown
+            # requests and active-only requests must remain untouched.
+            _reject_redirected_path(request)
+            existing.update(request.iterdir())
+    return existing
 
 
 def _remove_run_directory(

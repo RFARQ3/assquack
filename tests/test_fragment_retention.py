@@ -920,3 +920,177 @@ def test_cleanup_uses_snapshot_path_after_working_directory_changes(
         second_manifest.request_id,
         second_manifest.run_id,
     ).exists()
+
+
+@pytest.mark.parametrize("historical_runs", [0, 250])
+def test_fragment_discovery_does_not_probe_pruned_run_or_request_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, historical_runs: int
+):
+    config = AssquackConfig(home=tmp_path)
+    root = config.resolved_fragment_directory
+    with inspect_database(config, bootstrap=True) as connection:
+        old = seed_run(connection, root, "a" * 32, "success", 1)
+        latest = seed_run(connection, root, "b" * 32, "success", 2)
+        connection.execute(
+            "INSERT INTO assquack_meta.requests "
+            "(request_id, asset_id, operation_name, materialization_mode) "
+            "SELECT md5('old-request-' || i), asset_id, 'orders', 'replace' "
+            "FROM assquack_meta.assets CROSS JOIN range(?) AS history(i)",
+            [historical_runs],
+        )
+        connection.execute(
+            "INSERT INTO assquack_meta.runs "
+            "(run_id, request_id, asset_id, runtime, materialized_at, config, "
+            "pipeline_status) "
+            "SELECT md5('old-run-' || i), md5('old-request-' || i), asset_id, "
+            "runtime, materialized_at, config, pipeline_status "
+            "FROM assquack_meta.runs CROSS JOIN range(?) AS history(i) "
+            "WHERE run_id = ?",
+            [historical_runs, "a" * 32],
+        )
+        store = AssquackStore(config)
+        original_iterdir = Path.iterdir
+        original_exists = Path.exists
+        scans = []
+        probes = []
+
+        def iterdir(path):
+            scans.append(path)
+            return original_iterdir(path)
+
+        def exists(path, **kwargs):
+            probes.append(path)
+            return original_exists(path, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", iterdir)
+            patch.setattr(Path, "exists", exists)
+            obsolete = store.find_obsolete_fragment_runs(
+                TableReference("main", "orders"), successful_runs=1, failed_runs=3
+            )
+
+        assert [run.run_id for run in obsolete] == ["a" * 32]
+        assert probes == []
+        assert scans == [old.parent.parent, old.parent]
+        assert latest.exists()
+
+
+def test_cache_only_roots_are_not_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    calls = 0
+
+    @asset("main.orders", name="orders")
+    def orders():
+        nonlocal calls
+        calls += 1
+        return [{"id": 1}]
+
+    original = AssquackConfig(home=tmp_path)
+    asyncio.run(orders(assquack_config=original))
+    cached_config = AssquackConfig(
+        home=tmp_path,
+        ingestion=IngestionConfig(fragment_directory=tmp_path / "cache-only-root"),
+    )
+    cached = asyncio.run(orders.cache_first()(assquack_config=cached_config))
+    assert cached.cached and calls == 1
+    store = AssquackStore(cached_config)
+    original_lstat = Path.lstat
+    visited = []
+
+    def lstat(path):
+        visited.append(path)
+        return original_lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", lstat)
+        assert (
+            store.find_obsolete_fragment_runs(
+                TableReference("main", "orders"), successful_runs=0, failed_runs=3
+            )
+            == []
+        )
+    assert visited
+    assert not any(
+        path.is_relative_to(cached_config.resolved_fragment_directory)
+        for path in visited
+    )
+
+
+def test_discovery_does_not_visit_unknown_or_active_only_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config = AssquackConfig(home=tmp_path)
+    root = config.resolved_fragment_directory
+    with inspect_database(config, bootstrap=True) as connection:
+        old = seed_run(connection, root, "a" * 32, "success", 1)
+        latest = seed_run(connection, root, "b" * 32, "success", 2)
+        active = seed_run(
+            connection,
+            root,
+            "c" * 32,
+            "running",
+            3,
+            request_id="b" * 32,
+            table="orders",
+        )
+        unknown = fragment_run_directory(root, "orders", "c" * 32, "d" * 32)
+        unknown.mkdir(parents=True)
+        original_iterdir = Path.iterdir
+
+        def iterdir(path):
+            assert path not in {active.parent, unknown.parent}
+            return original_iterdir(path)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+        prune_fragments(
+            AssquackStore(config),
+            TableReference("main", "orders"),
+            RetentionPolicy(successful_fragment_runs=1, failed_fragment_runs=0),
+        )
+        assert not old.exists()
+        assert latest.exists() and active.exists() and unknown.exists()
+
+
+@pytest.mark.parametrize("denied_location", ["asset", "request"])
+def test_fragment_listing_failure_is_recorded_as_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied_location: str
+):
+    config = AssquackConfig(
+        home=tmp_path, retention=RetentionPolicy(successful_fragment_runs=1)
+    )
+
+    @asset("main.orders", name="orders")
+    def orders():
+        return [{"id": 1}]
+
+    first = asyncio.run(orders(assquack_config=config))
+    directory = first.incoming_artifact.directory
+    assert directory is not None
+    denied = directory.parent.parent if denied_location == "asset" else directory.parent
+    failure = PermissionError("fragment directory listing denied")
+    original_iterdir = Path.iterdir
+
+    def iterdir(path):
+        if path == denied:
+            raise failure
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(PermissionError) as raised:
+        asyncio.run(orders(assquack_config=config))
+    assert raised.value is failure
+    with inspect_database(config) as connection:
+        row = connection.execute(
+            "SELECT pipeline_status, materialized_at FROM assquack_meta.runs "
+            "WHERE run_id != ?",
+            [first.run_id],
+        ).fetchone()
+        assert row is not None and row[1] is not None
+        stages = json.loads(row[0])
+        assert stages["publish"] == {"status": "success"}
+        assert stages["cleanup"] == {
+            "status": "failed",
+            "error_type": "PermissionError",
+            "error_message": str(failure),
+        }

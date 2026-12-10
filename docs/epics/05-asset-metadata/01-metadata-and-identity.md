@@ -1,7 +1,7 @@
 # Asset Metadata and Request Identity
 
 Status: **Complete**
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 Epic: 05 Asset Metadata
 Phase: 01
 Related docs: [Storage model](../../storage-model.md), [Configuration](../../configuration.md), [Exports](../../exports.md)
@@ -370,6 +370,32 @@ publication, destination release and database lock release.
 - Git whitespace check passed.
 - Independent reviewer: 10 selected tests passed; correctness and simplicity approved.
 - No commit, push or live-system changes.
+
+## PR review follow-up: fragment retention discovery
+
+Approved on 2026-12-11: discover remaining fragment run directories and match
+those to eligible catalog runs, instead of checking each historical run path.
+Exclude skipped materializations. Keep saved roots, current/completed eligibility,
+success/failure ordering and existing deletion safety checks. No ownership
+metadata or cleanup flags are added. Catalog queries still examine run history, and in-memory matching scales with
+eligible records; filesystem work scales with distinct saved root/asset locations and
+existing request/run folders, including empty request folders left by pruning.
+Implemented and validated offline on 2026-12-11:
+
+- Initial full suite: 578 passed, 8 optional pandas/pyarrow skips.
+- Review replaced glob discovery with `iterdir` so directory-listing errors
+  propagate rather than being suppressed. Both asset and request listing-error
+  regressions preserve publication and record cleanup failure.
+- Final focused retention, metadata, run-identity and cache suite: 63 passed.
+- Regression checks observe two directory listings and no per-run existence
+  probes with either zero or 250 historical runs whose folders are absent.
+  Separate cases cover skipped-materialization roots and unknown/active requests.
+- Scoped Ruff lint/format and Pyright passed (0 errors, 0 warnings).
+- Git whitespace check passed. Markdown links have only the nine existing
+  historical missing-submodule references.
+- Independent reviewer: 18 selected tests passed, including a direct denied-listing
+  reproduction; correctness and simplicity approved.
+- Prepared for staged user review; no commit, push or live-system changes.
 
 ## Related Docs
 
