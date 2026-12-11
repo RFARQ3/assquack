@@ -29,6 +29,8 @@ the architecture into focused zones so each topic has one owner.
   later exploration.
 - [Epics](epics/README.md): operational phase tracking for implementation
   work.
+- [Native COPY File Discovery](epics/06-efficiency/01-native-copy-files.md):
+  implementation and validation of native capture file discovery.
 
 ## Knowledge Map
 

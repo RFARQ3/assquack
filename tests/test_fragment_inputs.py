@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -47,6 +48,71 @@ def test_native_copy_multiple_calls_and_empty_output(tmp_path: Path) -> None:
     )
     assert not list((tmp_path / "capture").glob("*.partial"))
     assert len(list((tmp_path / "capture").glob("_COMPLETE"))) == 1
+
+
+@pytest.mark.parametrize("chunks", [25, 50, 100])
+def test_native_copy_does_not_rescan_previous_fragments(tmp_path, monkeypatch, chunks):
+    directory = tmp_path / "capture"
+    writer = NDJSONFragmentWriter(directory, target_bytes=1024 * 1024)
+    glob = Path.glob
+    visited = 0
+
+    def count_entries(path, pattern):
+        nonlocal visited
+        # Count the directory entries a glob must inspect, even when no names
+        # match. Wrapping Path.glob works across supported Python versions.
+        with os.scandir(path) as entries:
+            visited += sum(1 for _ in entries)
+        return glob(path, pattern)
+
+    capture_visits = 0
+    previous_pattern_visits = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", count_entries)
+        for chunk in range(chunks):
+            before = visited
+            relation = duckdb.sql(f"SELECT {chunk} chunk, range id FROM range(1000)")
+            assert writer.write_relation(relation) == 1000
+            capture_visits += visited - before
+
+            # The former glob visits all directory entries, even though only the
+            # current COPY prefix can match. Measure that cost on the same files.
+            before = visited
+            list(directory.glob(f"copy_{chunk:06d}_*.partial"))
+            previous_pattern_visits += visited - before
+
+    assert capture_visits == 0
+    assert previous_pattern_visits == chunks * (chunks + 1) // 2
+    fragments = writer.finish()
+    assert len(fragments) == chunks
+    assert sum(fragment.row_count for fragment in fragments) == chunks * 1000
+    assert (directory / "_COMPLETE").exists()
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_native_copy_split_files_with_quoted_unicode_paths(
+    tmp_path, monkeypatch, relative
+):
+    monkeypatch.chdir(tmp_path)
+    directory = Path("capture with 'quotes' and café")
+    if not relative:
+        directory = tmp_path / directory
+    writer = NDJSONFragmentWriter(directory, target_bytes=1000)
+    relation = duckdb.sql(
+        "SELECT range id, 'line 1' || chr(10) || 'line 2' AS text FROM range(100000)"
+    )
+    assert writer.write_relation(relation) == 100000
+    fragments = writer.finish()
+    assert len(fragments) > 1
+    assert [item.index for item in fragments] == list(range(len(fragments)))
+    rows = []
+    for fragment in fragments:
+        lines = Path(fragment.path).read_bytes().splitlines()
+        assert fragment.row_count == len(lines)
+        rows.extend(json.loads(line) for line in lines)
+    assert sorted(row["id"] for row in rows) == list(range(100000))
+    assert all(row["text"] == "line 1\nline 2" for row in rows)
+    assert not list(directory.glob("*.partial"))
 
 
 @pytest.mark.parametrize("kind", ["pandas", "table", "batch", "relation"])

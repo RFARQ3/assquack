@@ -167,6 +167,10 @@ Parquet, pandas, Arrow or Python row-conversion bridge. pandas and Arrow inputs 
 relations on the same default connection. Foreign-connection relations fail
 explicitly before any data is copied.
 
+COPY returns the files written by that chunk, so capture does not repeatedly list
+fragments from earlier chunks. Assquack sorts those paths and counts each file's
+records in bounded buffers before registering it.
+
 COPY size targets are approximate and may be exceeded. Empty COPY files are
 removed before fragment registration. Failed COPY output stays partial for normal
 failed-run retention; it is never inference input. Retained native results stay
