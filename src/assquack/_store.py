@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Generator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -14,7 +14,12 @@ import duckdb
 from assquack._config import AssquackConfig
 from assquack._errors import AssetNameConflictError
 from assquack._manifest import AssquackManifest, ExportRecord
-from assquack._storage.database import database_catalog, database_operation, transaction
+from assquack._storage.database import (
+    connection_operation,
+    database_catalog,
+    database_operation,
+    transaction,
+)
 from assquack._storage.records import FragmentRunRecord, RequestRecord
 from assquack._storage.sql import quote_identifier
 from assquack._storage.tables import TableReference
@@ -71,8 +76,13 @@ class AssquackStore:
             self.catalog = database_catalog(config)
         self._schema = f"{quote_identifier(self.catalog)}.assquack_meta"
 
-    def connection(self) -> AbstractContextManager[duckdb.DuckDBPyConnection]:
-        return database_operation(self.config)
+    @contextmanager
+    def connection(self) -> Generator[duckdb.DuckDBPyConnection, None, None]:
+        # Construction already attached this store's database and initialized its
+        # metadata. Later operations need the shared lock, not another round of
+        # attachment and engine-setting checks. Attachments live for the process.
+        with connection_operation(self.catalog):
+            yield self._connection
 
     def transaction(self) -> AbstractContextManager[duckdb.DuckDBPyConnection]:
         return transaction(self._connection)

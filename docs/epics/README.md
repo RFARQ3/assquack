@@ -103,3 +103,5 @@ from the epic phase when implementors need context.
 ## Epic 06: Efficiency
 
 - [01 Native COPY File Discovery](06-efficiency/01-native-copy-files.md): use returned filenames instead of repeatedly listing earlier fragments.
+
+- [02 Database Attachment Checks](06-efficiency/02-database-attachment-checks.md): reuse the initialized store without repeating attachment validation.

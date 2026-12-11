@@ -32,6 +32,9 @@ the architecture into focused zones so each topic has one owner.
 - [Native COPY File Discovery](epics/06-efficiency/01-native-copy-files.md):
   implementation and validation of native capture file discovery.
 
+- [Database Attachment Checks](epics/06-efficiency/02-database-attachment-checks.md):
+  implementation and validation of initialized-store connection reuse.
+
 ## Knowledge Map
 
 ```mermaid
