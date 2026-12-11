@@ -149,7 +149,7 @@ class NDJSONFragmentWriter:
                 f"COPY {quote_identifier(alias)} "
                 f"TO {quote_literal(str(self._directory))} "
                 f"(FORMAT JSON, ARRAY false, FILE_SIZE_BYTES {self._target_bytes}, "
-                "FILE_EXTENSION partial, OVERWRITE_OR_IGNORE true, "
+                "FILE_EXTENSION partial, OVERWRITE_OR_IGNORE true, RETURN_FILES true, "
                 f"FILENAME_PATTERN {quote_literal(prefix + '{i}')})"
             )
             # A disposable Python frame supplies the generated local name to
@@ -160,7 +160,7 @@ class NDJSONFragmentWriter:
                 "statement": statement,
             }
             try:
-                eval("connection.execute(statement)", {}, bindings)
+                result = eval("connection.execute(statement).fetchone()", {}, bindings)
             except duckdb.InvalidInputException as error:
                 if "another Connection" in str(error):
                     raise MaterializationError(
@@ -173,8 +173,11 @@ class NDJSONFragmentWriter:
             finally:
                 bindings.clear()
 
+        # COPY returns the paths it wrote. Listing the directory here would visit
+        # every earlier fragment again for each new chunk. Fetching that result
+        # inside the lock also protects it from another connection.execute call.
         written = 0
-        for partial_path in sorted(self._directory.glob(f"{prefix}*.partial")):
+        for partial_path in sorted(Path(filename) for filename in result[1]):
             # JSON COPY has no per-file RETURN_STATS. Count delimiters in bounded
             # buffers; escaped newlines inside records do not contain a literal LF.
             with partial_path.open("rb") as source:

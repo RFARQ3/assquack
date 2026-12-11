@@ -58,6 +58,14 @@ nested structures and lists. Assquack does not convert inferred `JSON` to
 `VARIANT`. NDJSON fragments are local
 ingestion evidence; the published DuckDB table remains canonical.
 
+## Known Performance Concern
+
+Schema discovery and staging currently repeat JSON inference. We have investigated
+ways to reuse the discovered schema, but have not found a solution that preserves
+supported behaviour and demonstrates the intended benefit. See the
+[investigation record](potential-defects/repeated-json-schema-inference.md) before
+revisiting this optimization.
+
 ## Related Docs
 
 - [Materialization Lifecycle](materialization-lifecycle.md): candidate creation,

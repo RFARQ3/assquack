@@ -99,3 +99,9 @@ from the epic phase when implementors need context.
 ## Epic 05: Asset Metadata
 
 - [01 Asset Metadata and Request Identity](05-asset-metadata/01-metadata-and-identity.md): scope under review; implementation has not started.
+
+## Epic 06: Efficiency
+
+- [01 Native COPY File Discovery](06-efficiency/01-native-copy-files.md): use returned filenames instead of repeatedly listing earlier fragments.
+
+- [02 Database Attachment Checks](06-efficiency/02-database-attachment-checks.md): reuse the initialized store without repeating attachment validation.

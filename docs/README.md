@@ -29,6 +29,11 @@ the architecture into focused zones so each topic has one owner.
   later exploration.
 - [Epics](epics/README.md): operational phase tracking for implementation
   work.
+- [Native COPY File Discovery](epics/06-efficiency/01-native-copy-files.md):
+  implementation and validation of native capture file discovery.
+
+- [Database Attachment Checks](epics/06-efficiency/02-database-attachment-checks.md):
+  implementation and validation of initialized-store connection reuse.
 
 ## Knowledge Map
 
@@ -76,6 +81,9 @@ the topic links that match the work in front of you.
   and limitations; no production normalization decision.
 
 ## Implementation Tracking
+
+- [Repeated JSON schema inference](potential-defects/repeated-json-schema-inference.md):
+  known inefficiency, rejected approaches and requirements for a future fix.
 
 - [Fragment path collision review](reviews/2026-12-10-fragment-path-collisions.md):
   investigation, database isolation and evidence required to reopen the finding.

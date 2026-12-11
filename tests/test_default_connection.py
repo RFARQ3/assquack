@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from assquack import AssquackConfig, DuckDBConfig, asset
+from assquack._storage import database
 from assquack._storage.database import database_catalog
 from assquack._store import AssquackStore
 from database_helpers import stored_asset
@@ -285,3 +286,60 @@ def test_async_capture_can_overlap_before_synchronous_publication(
     asyncio.run(materialize_both())
 
     assert maximum_active_calls == 2
+
+
+def test_cached_run_checks_attachment_once_and_later_calls_validate(
+    tmp_path, monkeypatch
+):
+    config = AssquackConfig(home=tmp_path)
+    source_calls = 0
+
+    @asset("main.items", config=config)
+    def items():
+        nonlocal source_calls
+        source_calls += 1
+        return [{"id": 1}]
+
+    published = asyncio.run(items())
+    checked = []
+    connect = database.connect_database
+
+    def counted_connect(requested):
+        checked.append(requested)
+        return connect(requested)
+
+    monkeypatch.setattr(database, "connect_database", counted_connect)
+    cached = asyncio.run(items.cache_first()())
+    assert cached.cached
+    assert source_calls == 1
+    assert len(checked) == 1
+    assert cached.manifest.run_id == published.manifest.run_id
+    assert cached.asset.exists()
+    assert cached.asset.manifest == cached.manifest
+    assert len(checked) == 1
+
+    # A later call constructs its own store, so conflicting settings still fail
+    # before source execution rather than inheriting the earlier store's setup.
+    conflicting = AssquackConfig(home=tmp_path, duckdb=DuckDBConfig(threads=2))
+    with pytest.raises(ValueError, match="Conflicting DuckDB engine settings"):
+        asyncio.run(items(assquack_config=conflicting))
+    assert len(checked) == 2
+    assert source_calls == 1
+
+
+def test_initialized_store_rejects_replaced_default_connection(tmp_path):
+    store = AssquackStore(AssquackConfig(home=tmp_path))
+    original = duckdb.default_connection()
+    replacement = duckdb.connect()
+    try:
+        duckdb.set_default_connection(replacement)
+        with (
+            pytest.raises(RuntimeError, match="default connection changed"),
+            store.connection(),
+        ):
+            pytest.fail("A store must not switch to another default connection")
+    finally:
+        duckdb.set_default_connection(original)
+        replacement.close()
+    with store.connection() as connection:
+        assert connection is original

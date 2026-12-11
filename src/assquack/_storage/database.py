@@ -152,22 +152,29 @@ def open_database(config: AssquackConfig) -> duckdb.DuckDBPyConnection:
 def database_operation(
     config: AssquackConfig, *, bootstrap: bool = True
 ) -> Generator[duckdb.DuckDBPyConnection, None, None]:
-    """Protect a complete synchronous operation; never await inside this scope."""
+    """Attach the destination and protect one synchronous database operation."""
+    with connection_operation(database_catalog(config)):
+        yield open_database(config) if bootstrap else connect_database(config)
+
+
+@contextmanager
+def connection_operation(
+    catalog: str,
+) -> Generator[duckdb.DuckDBPyConnection, None, None]:
+    """Protect use of an attached database; never await inside this scope."""
     started = perf_counter()
     acquired = CONNECTION_LOCK.acquire(blocking=False)
     if not acquired:
-        _LOGGER.info(
-            "Waiting for shared database lock [catalog=%s]", database_catalog(config)
-        )
+        _LOGGER.info("Waiting for shared database lock [catalog=%s]", catalog)
         CONNECTION_LOCK.acquire()
     try:
         if not acquired:
             _LOGGER.info(
                 "Shared database lock acquired after %d ms [catalog=%s]",
                 int((perf_counter() - started) * 1000),
-                database_catalog(config),
+                catalog,
             )
-        yield open_database(config) if bootstrap else connect_database(config)
+        yield default_connection()
     finally:
         CONNECTION_LOCK.release()
 

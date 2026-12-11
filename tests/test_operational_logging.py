@@ -136,10 +136,16 @@ def test_partial_fragment_does_not_log_completion(tmp_path, caplog):
     assert not any("Fragment completed" in m for m in caplog.messages)
 
 
+@pytest.mark.parametrize("initialized_store", [False, True])
 def test_contended_database_operation_logs_wait_and_releases_on_error(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, initialized_store: bool
 ):
     config = AssquackConfig(home=tmp_path, exports=None)
+    store = AssquackStore(config) if initialized_store else None
+
+    def operation():
+        return store.connection() if store is not None else database_operation(config)
+
     locked = Event()
     release = Event()
     waiting = Event()
@@ -165,8 +171,8 @@ def test_contended_database_operation_logs_wait_and_releases_on_error(
         assert locked.wait(timeout=5)
         with (
             pytest.raises(ValueError, match="test failure"),
-            database_operation(config),
-            database_operation(config),
+            operation(),
+            operation(),
         ):
             raise ValueError("test failure")
         assert waiting.is_set()

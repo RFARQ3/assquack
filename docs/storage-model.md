@@ -62,6 +62,11 @@ public `attachment_name` catalogs. Asset tables, staging tables and metadata use
 fully qualified catalog/schema/table references. Each publication transaction
 writes one destination database, including its successful run and asset metadata.
 
+Each store attaches and initializes its destination when created. Its later
+operations reuse that attached connection under the shared lock rather than
+repeating attachment setup. New stores and explicit attachment requests still
+check database names, paths and shared engine settings.
+
 A process-wide reentrant lock protects complete synchronous database operations,
 including BEGIN through COMMIT or ROLLBACK. Source functions and generators run
 outside it, so awaited child assets and concurrent async captures can progress.
