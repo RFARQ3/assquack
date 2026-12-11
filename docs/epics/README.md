@@ -105,3 +105,7 @@ from the epic phase when implementors need context.
 - [01 Native COPY File Discovery](06-efficiency/01-native-copy-files.md): use returned filenames instead of repeatedly listing earlier fragments.
 
 - [02 Database Attachment Checks](06-efficiency/02-database-attachment-checks.md): reuse the initialized store without repeating attachment validation.
+
+## Epic 07: Runtime Correctness
+
+- [01 Configuration Isolation](07-runtime-correctness/01-configuration-isolation.md): keep each execution and its results independent of later configuration changes.

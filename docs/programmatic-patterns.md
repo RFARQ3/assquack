@@ -267,9 +267,10 @@ Resolve builds a separate resolved asset description and qualifies its table
 reference; it does not alter the definition's original templates.
 
 Asset definitions remain shallow fluent copies with independently copied export
-options and retained original templates. Request arguments and configuration use
-ordinary Python references. Formatting one derived asset cannot rewrite its siblings,
-but a producer mutating an argument changes the caller's object too.
+options and retained original templates. Each request owns a deep copy of its
+selected configuration. Arguments retain ordinary Python references: formatting
+one derived asset cannot rewrite its siblings, but a producer mutating an argument
+changes the caller's object too.
 
 ## 13. Partial evaluation and deferred template resolution
 

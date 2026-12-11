@@ -66,6 +66,13 @@ to existing installed dependency metadata.
 This supersedes the detailed stage-status design in the historical notes below.
 
 
+### Configuration isolation restored — 11 December 2026
+
+The owner explicitly restored per-execution configuration copying. The
+[configuration isolation phase](../07-runtime-correctness/01-configuration-isolation.md)
+supersedes the shared-configuration portion of the 9 November notes below.
+Ordinary producer argument references remain unchanged.
+
 ### Ordinary argument references — 9 November 2026
 
 Rowan approved removing per-call deep argument/configuration snapshots. Bind

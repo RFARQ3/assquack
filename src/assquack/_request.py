@@ -56,6 +56,10 @@ def resolve_request(
 ) -> AssquackRequest:
     """Resolve names, exports and identity before producer execution."""
     validate_options(table_template, mode, cache_expiration)
+    # Each execution owns its settings. Changing the caller's config later must
+    # not redirect an earlier result to another database or export destination.
+    # Keep this protection: docs/developer-api.md#configuration-isolation.
+    config = config.model_copy(deep=True)
     signature = inspect.signature(fn)
     bound = signature.bind(*arguments, **keyword_arguments)
     bound.apply_defaults()

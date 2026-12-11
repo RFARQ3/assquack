@@ -26,12 +26,14 @@ flowchart LR
 
 An awaited asset call creates an `AssquackRequest` when execution starts. It binds
 supplied and previously bound arguments, applies defaults, and selects the effective
-configuration: call override, attached asset config or defaults. Arguments and
-configuration retain their Python references. Request resolution completes before
+configuration: call override, attached asset config or defaults. The request owns
+a deep copy of that configuration; arguments retain their Python references.
+Request resolution completes before
 registration. See [object boundaries](asset-concepts.md). Changes before execution apply;
 producer argument mutations remain visible to the caller. The request fixes identity
-and paths before producer execution. Keep configuration unchanged during an active
-call; see [argument behaviour](developer-api.md#call-arguments-and-execution).
+and paths before producer execution. Later caller configuration changes cannot
+rewrite the execution or its results; see
+[configuration isolation](developer-api.md#configuration-isolation).
 
 `AssquackRun` exists before cache lookup and holds execution state separately.
 Resolve populates its identity, cache result and prepared `export_targets` in

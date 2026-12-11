@@ -35,6 +35,12 @@ the architecture into focused zones so each topic has one owner.
 - [Database Attachment Checks](epics/06-efficiency/02-database-attachment-checks.md):
   implementation and validation of initialized-store connection reuse.
 
+- [Configuration Isolation](epics/07-runtime-correctness/01-configuration-isolation.md):
+  restoration and validation of independent execution settings.
+
+- [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
+  reproduced cache-correctness issue, caller rule and deferred fix.
+
 ## Knowledge Map
 
 ```mermaid

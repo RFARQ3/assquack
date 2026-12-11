@@ -64,9 +64,11 @@ Use `@asset("sales.orders", config=config)` to attach a project config, or
 `orders.with_options(config=other_config)` for an independent asset copy.
 Definition execution selects the explicit
 `assquack_config` call override, then the attached config, then ordinary
-`AssquackConfig()` defaults. Objects are selected whole, not merged or deep-copied.
-Selection happens when execution starts. Change shared configuration before
-execution or between invocations, not while an invocation is running.
+`AssquackConfig()` defaults. Selection happens when execution starts. The selected
+object is deep-copied for that execution, including nested settings. Later changes
+to the caller's configuration apply to later executions, while earlier results
+keep their original settings. Configurations are selected whole, not merged.
+This isolation is an [important protection](developer-api.md#configuration-isolation).
 See [asset option copies](developer-api.md#asset-config-and-option-copies)
 for resets, chaining and dependency behavior.
 

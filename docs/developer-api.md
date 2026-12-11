@@ -407,12 +407,19 @@ Argument values retain ordinary Python references. Changes to a list or dictiona
 before awaiting are visible to the producer and identity calculation. If the producer
 then mutates that value, the caller sees the mutation too; the already resolved
 identity and paths do not change. Mutable defaults behave like ordinary Python defaults.
+Do not mutate mutable argument objects from another part of the program while
+an execution is using them. This includes nested values passed through `**kwargs`:
+unpacking does not copy those values. Mutation after identity calculation can
+produce rows for different inputs and cause incorrect cache reuse. See the
+[confirmed, deferred argument-mutation issue](potential-defects/shared-argument-mutation.md).
+
 There are no recursive argument copies. All registered calls save a JSON configuration
-snapshot for diagnostics and later cleanup; execution still uses the selected object.
+snapshot for diagnostics and later cleanup; execution uses its own configuration copy.
 
 Derived assets still keep independent options and original templates: formatting
-one derivative cannot overwrite a sibling's export declaration. Configuration is
-shared, so change it before execution or between calls, not during an active call.
+one derivative cannot overwrite a sibling's export declaration. Each execution
+deep-copies its selected configuration; later caller changes do not alter earlier
+results. Changes before execution starts still apply to that execution.
 Export resolution still captures its own write paths and credentials for the operation.
 Arbitrary arguments are not persisted. Ordinary configuration fields are saved
 in `runs.config`, with local storage paths resolved to absolute paths.
@@ -453,6 +460,22 @@ according to the asset's mode.
 - [Configuration](configuration.md): where database paths and export bases are
   configured.
 - [Storage Model](storage-model.md): the tables and locks behind asset results.
+
+## Configuration isolation
+
+Each execution deep-copies its selected `AssquackConfig`, including nested
+settings, when the request is resolved. Its run and returned asset retain that
+copy. Reusing or changing the caller's configuration for another call must never
+redirect an earlier result's queries, manual exports or manifest to another
+database. Changes made before awaiting still apply when execution starts.
+
+**This is a required data-integrity protection. Do not remove it or replace it
+with shared configuration references as part of cleanup, simplification or
+performance work.** Any proposed contract change requires explicit review and
+approval of this protection itself, rather than bundling its removal with other
+changes. Preserve the regression tests for independent configurations and
+correct database/export ownership. This carries forward the independent-options
+protection in MAD.Prefect; it does not require copying producer arguments.
 
 ## Asset config and option copies
 
