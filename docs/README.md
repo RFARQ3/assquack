@@ -38,6 +38,9 @@ the architecture into focused zones so each topic has one owner.
 - [Configuration Isolation](epics/07-runtime-correctness/01-configuration-isolation.md):
   restoration and validation of independent execution settings.
 
+- [Reserved asset schemas](epics/07-runtime-correctness/02-reserved-schemas.md)
+  explains why assets cannot replace metadata or staging tables.
+
 - [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
   reproduced cache-correctness issue, caller rule and deferred fix.
 

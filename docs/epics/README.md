@@ -109,3 +109,5 @@ from the epic phase when implementors need context.
 ## Epic 07: Runtime Correctness
 
 - [01 Configuration Isolation](07-runtime-correctness/01-configuration-isolation.md): keep each execution and its results independent of later configuration changes.
+
+- [02 Reserved asset schemas](07-runtime-correctness/02-reserved-schemas.md) protects metadata and staging tables from asset writes.

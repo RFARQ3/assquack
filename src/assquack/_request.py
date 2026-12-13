@@ -123,7 +123,15 @@ def resolve_table(table_name: str, asset_name: str) -> TableReference:
             stacklevel=3,
         )
         schema, table = "main", table_name
-    return TableReference(sanitize_identifier(schema), sanitize_identifier(table))
+
+    # Check the final name because a template or spelling like Assquack-Meta
+    # can otherwise direct a publication into an internal schema.
+    schema = sanitize_identifier(schema)
+    if schema in {"assquack_meta", "assquack_stage"}:
+        raise ValueError(
+            f"Schema {schema!r} is reserved by Assquack. Choose another schema."
+        )
+    return TableReference(schema, sanitize_identifier(table))
 
 
 def _identity_hash(values: Mapping[str, object]) -> str:

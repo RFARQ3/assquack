@@ -53,6 +53,11 @@ placement remains configuration-level. Table is required: omission raises
 materialization. Explicit table templates remain supported. Keyword arguments
 may be supplied in any order.
 
+Choose a schema outside `assquack_meta` and `assquack_stage`. Assquack raises
+`ValueError` if the destination resolves to either [internal schema](storage-model.md#internal-schemas)
+after template expansion and sanitization. For example, `Assquack-Meta.orders`
+resolves to `assquack_meta.orders` and is rejected.
+
 Typed contract shape:
 
 ```python
