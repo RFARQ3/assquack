@@ -7,7 +7,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 from assquack._config import AssquackConfig
 from assquack._errors import MissingAssetSchemaWarning
@@ -90,7 +90,7 @@ def resolve_request(
             "function": f"{fn.__module__}.{fn.__qualname__}",
             "operation_name": operation_name,
             "mode": mode,
-            "arguments": bound.arguments,
+            "arguments": _argument_identity(bound.arguments),
         }
     )
     return AssquackRequest(
@@ -132,6 +132,21 @@ def resolve_table(table_name: str, asset_name: str) -> TableReference:
             f"Schema {schema!r} is reserved by Assquack. Choose another schema."
         )
     return TableReference(schema, sanitize_identifier(table))
+
+
+def _argument_identity(value: object) -> object:
+    # JSON turns tuples into lists and dictionary keys into strings. Keep each
+    # container's type and encode keys as values so 1 and "1" stay distinct.
+    if isinstance(value, dict):
+        items = cast(dict[Any, Any], value).items()
+        pairs = [(_argument_identity(k), _argument_identity(v)) for k, v in items]
+        return "dict", sorted(pairs, key=lambda pair: json.dumps(pair[0]))
+    if isinstance(value, (list, tuple)):
+        elements = cast(list[Any] | tuple[Any, ...], value)
+        return type(elements).__name__, [_argument_identity(item) for item in elements]
+    if value is None or type(value) in (bool, int, float, str):
+        return value
+    return "object", type(value).__module__, type(value).__qualname__, repr(value)
 
 
 def _identity_hash(values: Mapping[str, object]) -> str:

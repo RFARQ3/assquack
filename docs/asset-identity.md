@@ -1,7 +1,7 @@
 # Asset, Request and Run Identity
 
 Status: implemented refactor contract; validation tracked in the scope.
-Last updated: 2026-12-10.
+Last updated: 2026-12-14.
 
 ## The chain
 
@@ -46,6 +46,13 @@ request_id = md5(canonical_encode(
 Replace the current asset-name, schema, table and database-path hash inputs with
 asset_id. Retain the other existing identity inputs. Runtime config, including
 retention and memory budget, does not independently change request identity.
+
+Assquack distinguishes lists from tuples and preserves dictionary key types,
+including inside nested arguments. For example, a producer looking up the
+integer key `1` can return a different result for `{1: "Preferred"}` and
+`{"1": "Preferred"}`. Reordering dictionary entries does not change the ID.
+The updated argument encoding changes request IDs, so calls using the new
+encoding will initially miss cache entries written by the old version.
 
 The exact encoding above is illustrative. Preserve deterministic serialization
 and explicitly test name normalization and argument encoding in implementation.

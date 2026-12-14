@@ -12,8 +12,8 @@ could cause an unnecessary cache miss and rerun.
 
 ## Evidence and limits
 
-[Request identity serialization](../../src/assquack/_request.py) uses
-`json.dumps(..., default=repr)`. The generated representation of
+[Request identity serialization](../../src/assquack/_request.py) uses the
+type and `repr()` of objects such as nested definitions. The representation of
 [AssquackDefinition](../../src/assquack/_definition.py) includes its function,
 whose representation normally contains a process-specific memory address.
 This is a code-review finding; the actual nested-definition cache scenario has

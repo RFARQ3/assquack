@@ -41,6 +41,9 @@ the architecture into focused zones so each topic has one owner.
 - [Reserved asset schemas](epics/07-runtime-correctness/02-reserved-schemas.md)
   explains why assets cannot replace metadata or staging tables.
 
+- [Cache identity for Python arguments](epics/07-runtime-correctness/03-cache-argument-types.md)
+  explains how request IDs preserve argument types.
+
 - [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
   reproduced cache-correctness issue, caller rule and deferred fix.
 
