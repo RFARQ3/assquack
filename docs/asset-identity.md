@@ -50,7 +50,10 @@ retention and memory budget, does not independently change request identity.
 Assquack distinguishes lists from tuples and preserves dictionary key types,
 including inside nested arguments. For example, a producer looking up the
 integer key `1` can return a different result for `{1: "Preferred"}` and
-`{"1": "Preferred"}`. Reordering dictionary entries does not change the ID.
+`{"1": "Preferred"}`. Reordering entries in a built-in `dict` leaves the ID
+unchanged. For subclasses such as `defaultdict`, Assquack uses the type and
+`repr()` because identical entries can give different results for missing keys.
+Entry order can affect the ID when it changes that representation.
 The updated argument encoding changes request IDs, so calls using the new
 encoding will initially miss cache entries written by the old version.
 

@@ -140,7 +140,7 @@ def resolve_table(table_name: str, asset_name: str) -> TableReference:
 def _argument_identity(value: object) -> object:
     # JSON turns tuples into lists and dictionary keys into strings. Keep each
     # container's type and encode keys as values so 1 and "1" stay distinct.
-    if isinstance(value, dict):
+    if type(value) is dict:
         items = cast(dict[Any, Any], value).items()
         pairs = [(_argument_identity(k), _argument_identity(v)) for k, v in items]
         return "dict", sorted(pairs, key=lambda pair: json.dumps(pair[0]))

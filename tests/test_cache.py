@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
@@ -16,7 +17,13 @@ from database_helpers import inspect_database
 
 @pytest.mark.parametrize(
     ("first", "changed"),
-    [([1], (1,)), ({1: "Preferred"}, {"1": "Preferred"}), (200, HTTPStatus.OK)],
+    [
+        ([1], (1,)),
+        ({1: "Preferred"}, {"1": "Preferred"}),
+        (200, HTTPStatus.OK),
+        ({"id": 1}, Counter(id=1)),
+        (defaultdict(int, id=1), defaultdict(str, id=1)),
+    ],
 )
 def test_cache_distinguishes_nested_argument_types(tmp_path, first, changed):
     calls = 0
