@@ -47,6 +47,9 @@ the architecture into focused zones so each topic has one owner.
 - [Explicit opt-out for automatic exports](epics/07-runtime-correctness/04-automatic-export-opt-out.md)
   explains why a missing destination must still raise an error.
 
+- [Formatting partially bound templates](epics/07-runtime-correctness/05-template-format-specifications.md)
+  explains when Assquack applies numeric and date formats.
+
 - [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
   reproduced cache-correctness issue, caller rule and deferred fix.
 

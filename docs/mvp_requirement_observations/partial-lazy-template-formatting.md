@@ -174,16 +174,10 @@ It is reference material only and is not a runtime dependency.
 
 ## Compatibility With Canonical Docs
 
-The canonical developer API already says bound arguments participate in
-resolving templated export aliases, names, and tables. The materialization
-lifecycle also requires arguments and identity to resolve before cache lookup
-or source IO.
-
-Those documents do not currently prescribe whether formatting must be eager or
-allow partial binding. Partial lazy formatting satisfies their existing
-requirements without changing database placement, materialization mode, or the
-asset decorator surface. Treating it as a guaranteed public contract would
-still require explicit approval and a canonical documentation update.
+The [developer API](../developer-api.md#bound-arguments) now specifies that
+named fields retain fixed formats such as `{month:02d}` until the caller supplies
+the value. The materialization lifecycle still requires arguments and identity
+to resolve before cache lookup or source IO.
 
 ## Known Limits And Open Decisions
 
@@ -191,8 +185,7 @@ still require explicit approval and a canonical documentation update.
   are not part of the current asset-template convention.
 - Error types and messages at strict resolution are not yet a stable public
   contract.
-- Behaviour for conversion flags and advanced format specifications needs an
-  explicit decision if those forms are required.
+- Conversion flags and dynamic widths remain open questions.
 - Nested argument discovery understands `AssquackAsset` values, not arbitrary
   foreign asset types.
 

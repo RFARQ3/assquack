@@ -147,6 +147,13 @@ class _Placeholder(str):
     def __new__(cls, key: str) -> _Placeholder:
         return super().__new__(cls, "{" + key + "}")
 
+    def __format__(self, format_spec: str) -> str:
+        # Save formats like :02d for the actual value. Python would otherwise
+        # try to format the placeholder string as an integer.
+        if not format_spec:
+            return str(self)
+        return f"{{{self.strip('{}')}:{format_spec}}}"
+
     def __getattr__(self, item: str) -> _Placeholder:
         return _Placeholder(f"{self.strip('{}')}.{item}")
 

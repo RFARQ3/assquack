@@ -403,6 +403,13 @@ arguments participate in:
 Bound arguments preserve legacy path-template ergonomics without making the API
 depend on a particular orchestration framework.
 
+Named fields keep their fixed Python format specifications until you supply
+the values. For example, binding only `region="au"` in
+`sales.orders_{region}_{month:02d}` leaves `sales.orders_au_{month:02d}`.
+Binding `month=3` then gives `sales.orders_au_03`. A date field such as
+`{day:%Y%m%d}` works the same way. This applies to tables, names and export
+paths. Conversion flags and dynamic widths are outside this guarantee.
+
 ## Call arguments and execution
 
 Calling an asset returns a coroutine. When execution starts, Assquack binds supplied

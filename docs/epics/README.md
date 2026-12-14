@@ -115,3 +115,5 @@ from the epic phase when implementors need context.
 - [03 Cache identity for Python arguments](07-runtime-correctness/03-cache-argument-types.md) distinguishes input types that JSON would otherwise merge.
 
 - [04 Explicit opt-out for automatic exports](07-runtime-correctness/04-automatic-export-opt-out.md) distinguishes a missing destination from a deliberate opt-out.
+
+- [05 Formatting partially bound templates](07-runtime-correctness/05-template-format-specifications.md) keeps fixed formats until the caller supplies the values.
