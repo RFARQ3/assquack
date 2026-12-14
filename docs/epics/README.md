@@ -105,3 +105,15 @@ from the epic phase when implementors need context.
 - [01 Native COPY File Discovery](06-efficiency/01-native-copy-files.md): use returned filenames instead of repeatedly listing earlier fragments.
 
 - [02 Database Attachment Checks](06-efficiency/02-database-attachment-checks.md): reuse the initialized store without repeating attachment validation.
+
+## Epic 07: Runtime Correctness
+
+- [01 Configuration Isolation](07-runtime-correctness/01-configuration-isolation.md): keep each execution and its results independent of later configuration changes.
+
+- [02 Reserved asset schemas](07-runtime-correctness/02-reserved-schemas.md) protects metadata and staging tables from asset writes.
+
+- [03 Cache identity for Python arguments](07-runtime-correctness/03-cache-argument-types.md) distinguishes input types that JSON would otherwise merge.
+
+- [04 Explicit opt-out for automatic exports](07-runtime-correctness/04-automatic-export-opt-out.md) distinguishes a missing destination from a deliberate opt-out.
+
+- [05 Formatting partially bound templates](07-runtime-correctness/05-template-format-specifications.md) keeps fixed formats until the caller supplies the values.

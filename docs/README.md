@@ -35,6 +35,24 @@ the architecture into focused zones so each topic has one owner.
 - [Database Attachment Checks](epics/06-efficiency/02-database-attachment-checks.md):
   implementation and validation of initialized-store connection reuse.
 
+- [Configuration Isolation](epics/07-runtime-correctness/01-configuration-isolation.md):
+  restoration and validation of independent execution settings.
+
+- [Reserved asset schemas](epics/07-runtime-correctness/02-reserved-schemas.md)
+  explains why assets cannot replace metadata or staging tables.
+
+- [Cache identity for Python arguments](epics/07-runtime-correctness/03-cache-argument-types.md)
+  explains how request IDs preserve argument types.
+
+- [Explicit opt-out for automatic exports](epics/07-runtime-correctness/04-automatic-export-opt-out.md)
+  explains why a missing destination must still raise an error.
+
+- [Formatting partially bound templates](epics/07-runtime-correctness/05-template-format-specifications.md)
+  explains when Assquack applies numeric and date formats.
+
+- [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
+  reproduced cache-correctness issue, caller rule and deferred fix.
+
 ## Knowledge Map
 
 ```mermaid

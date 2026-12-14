@@ -4,7 +4,8 @@ Status: Historical observation; export settings superseded 27 October 2026;
 environment setting removed 29 October 2026; unused chunk-size setting removed
 9 November 2026
 
-Current exports use `ASSQUACK_EXPORTS` JSON rather than the older nested export
+Current exports accept a path, JSON destination or explicit `false` through
+[`ASSQUACK_EXPORTS`](../configuration.md#exports) rather than the older nested export
 variables listed below. `environment`, `ASSQUACK_ENVIRONMENT`, and `ENVIRONMENT`
 are no longer Assquack settings; paths derive from home or explicit overrides.
 `ASSQUACK_CHUNK_SIZE` is also removed; NDJSON sizing uses

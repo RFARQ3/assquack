@@ -43,7 +43,7 @@ def test_definition_copies_resolve_once_at_execution_without_registration(tmp_pa
             "asset_id": request.asset_id,
             "operation_name": "acme.orders_east",
             "mode": "replace",
-            "arguments": {"customer": "acme", "region": "east"},
+            "arguments": ["dict", [["customer", "acme"], ["region", "east"]]],
         },
         default=repr,
         sort_keys=True,

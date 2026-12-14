@@ -267,9 +267,10 @@ Resolve builds a separate resolved asset description and qualifies its table
 reference; it does not alter the definition's original templates.
 
 Asset definitions remain shallow fluent copies with independently copied export
-options and retained original templates. Request arguments and configuration use
-ordinary Python references. Formatting one derived asset cannot rewrite its siblings,
-but a producer mutating an argument changes the caller's object too.
+options and retained original templates. Each request owns a deep copy of its
+selected configuration. Arguments retain ordinary Python references: formatting
+one derived asset cannot rewrite its siblings, but a producer mutating an argument
+changes the caller's object too.
 
 ## 13. Partial evaluation and deferred template resolution
 
@@ -357,8 +358,9 @@ holds changing execution state. These are
 typed records/DTOs; their existence does not imply a full domain-driven design.
 [`AssquackConfig`](../src/assquack/_config.py) and its nested settings models
 provide a related boundary for validation and normalization. For example, a
-string export base becomes a `FileSystemDestination`, leaving downstream code
-with one destination object or `None` when automatic exports are disabled.
+string export base becomes a `FileSystemDestination`. Only `False` explicitly
+disables [automatic exports](exports.md#automatic-exports). A missing destination
+(`None`) is an error when an asset declares an export.
 
 ## 17. Cache lookup and resumable export progress
 

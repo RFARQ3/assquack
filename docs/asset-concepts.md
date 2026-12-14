@@ -46,7 +46,9 @@ flowchart LR
 `@asset(table, ...)` returns `AssquackDefinition`. Its `.with_arguments()`,
 `.with_options()` and `.cache_first()` methods return independent definitions.
 They keep original templates so later overrides can replace earlier bindings.
-Argument values and config objects retain ordinary Python references.
+Definitions retain the supplied configuration until execution starts; each request
+then deep-copies its selected configuration. Argument values retain ordinary Python
+references. See [configuration isolation](developer-api.md#configuration-isolation).
 
 ```python
 @asset("{customer}.orders_{region}")

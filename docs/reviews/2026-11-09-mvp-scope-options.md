@@ -1,5 +1,15 @@
 # MVP simplification decisions
 
+> The [current export rules](../exports.md#automatic-exports) supersede the
+> historical settings below. Lists are rejected. Only `False` disables automatic
+> exports. A declaration without a destination raises `ExportError`.
+
+Configuration-copying update, 11 December 2026: the owner restored
+[per-execution configuration isolation](../developer-api.md#configuration-isolation).
+This supersedes the shared-configuration behaviour recorded below. Ordinary
+argument references remain unchanged; the following notes preserve the history.
+
+
 **Final decisions and implementation record.** Updated 9 November 2026.
 
 Baseline: replace-only MVP, incorporating Maitland's NDJSON fragment direction

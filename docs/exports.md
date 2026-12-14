@@ -42,6 +42,22 @@ flowchart LR
   Writer --> Manifest[Successful export metadata]
 ```
 
+## Automatic exports
+
+An asset without an `export` declaration never requests an automatic export.
+For an asset that declares one, the following rules apply on fresh and cached runs.
+
+| Configuration | Behaviour |
+| --- | --- |
+| Path or destination | Resolve the target and write any outstanding outputs. |
+| Omitted destination, `exports=None` or `ASSQUACK_EXPORTS=null` | Raise `ExportError` during Resolve before running the producer or returning cached data. |
+| `exports=False` or `ASSQUACK_EXPORTS=false` | Skip automatic target resolution, validation and writing for this run. |
+
+A deployment that forgets to set `ASSQUACK_EXPORTS` must fail visibly. Otherwise
+the job could report success while downstream readers keep using yesterday's file.
+Use `False` to run the same asset locally without publishing files. The declaration
+stays on the asset, so a later run with a destination can export the cached table.
+
 ## Manual Exports
 
 `result.asset.export(destination: str | ExportDestination)` requires one destination.
@@ -275,8 +291,9 @@ assquack://customer_summary.json
 
 When a filesystem destination is configured, Assquack rejects empty entries,
 duplicate formats, unsupported suffixes, multiple base paths, and conflicting
-structured `format`/suffix combinations before extraction. With `exports=None`,
-automatic export declarations are not resolved or validated. A structured target supplies one format; it cannot also use pipes.
+structured `format`/suffix combinations before extraction. A structured target supplies
+one format and cannot also use pipes. `exports=False` skips these checks for
+automatic exports.
 An extensionless path uses Parquet unless its structured `format` selects CSV or
 JSON. Manual exports use the same parser; see [Manual Exports](#manual-exports).
 
@@ -421,9 +438,8 @@ native defaults. `file_details` starts as `{}` for future optional measurements;
 no byte count or content hash is calculated. Readers tolerate missing optional
 keys and ignore unfamiliar keys. Export row count comes from the publishing run.
 
-Formats run in declaration order. Without a decorator export declaration, no
-automatic export is requested. A declaration without a configured destination
-raises `ExportError` during resolution, before producer execution. Manual exports
+Formats run in declaration order. The [automatic export rules](#automatic-exports)
+also apply to cached publications. Manual exports
 use the destination passed to `result.asset.export(...)`.
 
 Outputs are written in that order. If one fails, the call raises and

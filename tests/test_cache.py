@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,51 @@ from assquack._exports.writer import DuckDBFileWriter
 from assquack._storage.cache import _is_expired
 from assquack._storage.tables import TableReference
 from database_helpers import inspect_database
+
+
+@pytest.mark.parametrize(
+    ("first", "changed"),
+    [
+        ([1], (1,)),
+        ({1: "Preferred"}, {"1": "Preferred"}),
+        (200, HTTPStatus.OK),
+        ({"id": 1}, Counter(id=1)),
+        (defaultdict(int, id=1), defaultdict(str, id=1)),
+    ],
+)
+def test_cache_distinguishes_nested_argument_types(tmp_path, first, changed):
+    calls = 0
+
+    @asset("main.inputs", config=AssquackConfig(home=tmp_path))
+    def inputs(options):
+        nonlocal calls
+        calls += 1
+        return [{"received": repr(options["value"])}]
+
+    cached = inputs.cache_first()
+    original = asyncio.run(cached({"value": first}))
+    refreshed = asyncio.run(cached({"value": changed}))
+    assert not refreshed.cached
+    assert refreshed.manifest.request_id != original.manifest.request_id
+    assert asyncio.run(refreshed.asset.query("SELECT received")).fetchall() == [
+        (repr(changed),)
+    ]
+
+    repeated = asyncio.run(cached(options={"value": changed}))
+    assert repeated.cached and repeated.run_id == refreshed.run_id
+    assert calls == 2
+
+
+def test_cache_ignores_dictionary_order_with_mixed_key_types(tmp_path):
+    @asset("main.labels", config=AssquackConfig(home=tmp_path))
+    def labels(names, product_id=1):
+        return [{"label": names[product_id]}]
+
+    first = asyncio.run(labels({1: "Preferred", "1": "Other"}))
+    second = asyncio.run(
+        labels.cache_first()(names={"1": "Other", 1: "Preferred"}, product_id=1)
+    )
+    assert second.cached and second.run_id == first.run_id
 
 
 def test_cache_expires_at_ttl_boundary(monkeypatch: pytest.MonkeyPatch) -> None:

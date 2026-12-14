@@ -3,6 +3,7 @@
 import asyncio
 from datetime import timedelta
 
+import duckdb
 import pytest
 
 from assquack import AssquackConfig, FileSystemDestination, asset
@@ -135,7 +136,7 @@ def test_pending_call_uses_current_nested_arguments(tmp_path, argument_source):
 
 
 @pytest.mark.parametrize("config_source", ["default", "asset", "call"])
-def test_request_uses_effective_config_reference(tmp_path, config_source):
+def test_request_copies_effective_config(tmp_path, config_source):
     attached = AssquackConfig(home=tmp_path / "attached")
     override = AssquackConfig(home=tmp_path / "override")
 
@@ -149,7 +150,9 @@ def test_request_uses_effective_config_reference(tmp_path, config_source):
     if config_source == "default":
         assert request.config.home == AssquackConfig().home
     else:
-        assert request.config is (override if config_source == "call" else attached)
+        selected = override if config_source == "call" else attached
+        assert request.config == selected
+        assert request.config is not selected
 
 
 def test_call_resolves_arguments_and_config_when_awaited(tmp_path):
@@ -168,7 +171,64 @@ def test_call_resolves_arguments_and_config_when_awaited(tmp_path):
 
     assert result.asset.table.table_name == "customers"
     assert result_manifest.request_id == expected.request_id
-    assert result.asset.store.config is config
+    assert result.asset.store.config.model_dump() == config.model_dump()
+    assert result.asset.store.config is not config
     assert asyncio.run(result.asset.query()).fetchall()[0][2] == "customers"
     assert (tmp_path / "second/customers.parquet").is_file()
     assert not (tmp_path / "first").exists()
+
+
+def test_request_configuration_copies_nested_settings(tmp_path):
+    config = AssquackConfig(home=tmp_path, exports=str(tmp_path / "exports"))
+
+    @asset("main.orders", config=config)
+    def orders():
+        return [{"id": 1}]
+
+    request = orders.request((), {})
+    config.duckdb.threads = 2
+    config.ingestion.fragment_target_mb = 1
+    config.retention.successful_fragment_runs = 4
+    assert isinstance(config.exports, FileSystemDestination)
+    config.exports.base_uri = str(tmp_path / "changed")
+
+    assert request.config.duckdb.threads == 4
+    assert request.config.ingestion.fragment_target_mb == 64
+    assert request.config.retention.successful_fragment_runs == 0
+    assert isinstance(request.config.exports, FileSystemDestination)
+    assert request.config.exports.base_uri == str(tmp_path / "exports")
+
+
+def test_returned_asset_keeps_its_database_after_caller_config_changes(tmp_path):
+    config = AssquackConfig(
+        home=tmp_path,
+        database_path=tmp_path / "alpha.duckdb",
+        attachment_name="alpha",
+    )
+
+    @asset("main.orders")
+    def orders(customer):
+        return [{"customer": customer}]
+
+    alpha = asyncio.run(orders("ALPHA", assquack_config=config))
+    config.database_path = tmp_path / "beta.duckdb"
+    config.attachment_name = "beta"
+    beta = asyncio.run(orders("BETA", assquack_config=config))
+
+    assert asyncio.run(alpha.asset.query("SELECT customer")).fetchall() == [("ALPHA",)]
+    assert asyncio.run(beta.asset.query("SELECT customer")).fetchall() == [("BETA",)]
+    assert alpha.asset.manifest.database_path == tmp_path / "alpha.duckdb"
+    assert beta.asset.manifest.database_path == tmp_path / "beta.duckdb"
+    assert alpha.asset.exists()
+
+    exported = tmp_path / "alpha.parquet"
+    assert alpha.asset.export(str(exported)) == str(exported)
+    assert duckdb.read_parquet(str(exported)).project("customer").fetchall() == [
+        ("ALPHA",)
+    ]
+    assert duckdb.sql("SELECT run_id FROM alpha.assquack_meta.exports").fetchall() == [
+        (alpha.run_id,)
+    ]
+    assert duckdb.sql("SELECT count(*) FROM beta.assquack_meta.exports").fetchone() == (
+        0,
+    )

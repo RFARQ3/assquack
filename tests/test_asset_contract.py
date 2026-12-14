@@ -1,4 +1,5 @@
 import asyncio
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,21 @@ def test_table_templates_preserve_binding_and_identity() -> None:
     assert (nz.request((), {})).request_id == (
         definition.request((), {"region": "nz"})
     ).request_id
+
+
+def test_partial_binding_preserves_format_specs_until_values_are_supplied() -> None:
+    @asset("sales.orders_{region}_{month:02d}", export="orders_{day:%Y%m%d}.csv")
+    def orders(region: str, month: int, day: date) -> list[dict[str, str]]:
+        return [{"region": region}]
+
+    au = orders.with_arguments(region="au")
+    assert au.table == "sales.orders_au_{month:02d}"
+    assert au.export == "orders_{day:%Y%m%d}.csv"
+
+    march = au.with_arguments(month=3, day=date(2026, 3, 5))
+    assert march.table == "sales.orders_au_03"
+    assert march.export == "orders_20260305.csv"
+    assert march.with_arguments(month=4).table == "sales.orders_au_04"
 
 
 def test_empty_rendered_table_fails_before_materialization(tmp_path: Path) -> None:

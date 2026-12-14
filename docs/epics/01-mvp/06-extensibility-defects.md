@@ -1,5 +1,9 @@
 # MVP Extensibility Defects
 
+> The [current export rules](../../exports.md#automatic-exports) supersede the
+> historical settings below. Lists are rejected. Only `False` disables automatic
+> exports. A declaration without a destination raises `ExportError`.
+
 Status: **In Progress**
 Last updated: 2026-11-09
 Epic: 01 MVP

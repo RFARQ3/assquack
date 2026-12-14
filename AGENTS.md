@@ -70,6 +70,13 @@ Use focused skills instead of expanding this file with task-specific detail.
 - Run relevant tests, lint, type checks, and `git diff --check` when available.
 - Do not commit unless the user asks. If committing, use Conventional Commits.
 
+## Configuration Isolation
+
+Preserve [per-execution configuration isolation](docs/developer-api.md#configuration-isolation).
+Each execution and its returned asset must retain independent settings. Do not
+remove this protection during cleanup or optimization; any contract change needs
+explicit review of the protection and its regression tests.
+
 ## Fragment Collision Reviews
 
 Read [the fragment collision decision](docs/reviews/2026-12-10-fragment-path-collisions.md)

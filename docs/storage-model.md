@@ -99,10 +99,13 @@ use of its global connection bypasses Assquack's coordination and is unsupported
 
 Assquack reserves the `assquack_meta` schema for system metadata. The distinct
 name avoids colliding with the `assquack` catalog that DuckDB derives from the
-default `assquack.duckdb` filename. Assquack also reserves a staging schema for
-run-local typed candidate tables, recommended as `assquack_stage`. User asset
-tables should live in sanitized asset schemas and tables chosen from asset
-metadata and bound arguments.
+default `assquack.duckdb` filename. Assquack uses `assquack_stage` for each
+run's staging tables.
+
+You can query both schemas. Assquack rejects either one as an asset destination
+before running the producer. Publishing an asset there could replace export
+history or a staging table that another run still needs. This check applies to
+asset destinations only. It does not restrict SQL executed directly in DuckDB.
 
 Reserved schema purposes:
 

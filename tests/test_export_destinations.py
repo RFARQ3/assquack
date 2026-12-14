@@ -272,9 +272,13 @@ def test_generic_destination_does_not_require_file_formats(tmp_path):
 
     config = AssquackConfig(home=tmp_path, exports=destination)
     result = asyncio.run(orders(assquack_config=config))
-    assert destination._written == ["record:orders"]
+    executed_destination = result.asset.store.config.export_destination
+    assert isinstance(executed_destination, SyntheticDestination)
+    assert executed_destination._written == ["record:orders"]
+    assert destination._written == []
     assert result.asset.export(destination) == "record:orders"
-    assert destination._written == ["record:orders", "record:orders"]
+    assert destination._written == ["record:orders"]
+    assert executed_destination._written == ["record:orders"]
     assert asyncio.run(orders.cache_first()(assquack_config=config)).cached
     with inspect_database(config) as db:
         assert db.execute("SELECT format FROM assquack_meta.exports").fetchall() == [

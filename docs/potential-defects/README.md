@@ -1,11 +1,13 @@
 # Potential defects
 
-Deferred concerns awaiting investigation or a product decision. Inclusion does
-not establish a confirmed bug or authorise implementation. These items do not
+Deferred concerns and confirmed issues awaiting investigation or a product
+decision. Each entry states its evidence and status; inclusion alone does not
+establish a confirmed bug or authorise implementation. These items do not
 block the asset-model refactor.
 
 | Concern | Status |
 | --- | --- |
+| [Shared argument mutation during execution](shared-argument-mutation.md) | Confirmed incorrect cache reuse; fix deferred, caller must not mutate arguments during execution. |
 | [Repeated JSON schema inference](repeated-json-schema-inference.md) | Known inefficiency; investigated, no accepted solution yet. |
 | [Nested definition cache identity](nested-definition-cache-identity.md) | Deferred; verify across Python processes. |
 | [Cached data after function code changes](code-change-cache-invalidation.md) | Deferred; decide intended invalidation behaviour. |

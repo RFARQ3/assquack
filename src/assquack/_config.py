@@ -113,9 +113,12 @@ class AssquackConfig(_ProcessSettings):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     retention: RetentionPolicy = Field(default_factory=RetentionPolicy)
     schema_settings: SchemaConfig = Field(default_factory=SchemaConfig, alias="schema")
-    exports: str | SerializeAsAny[FileSystemDestination | ExportDestination] | None = (
-        Field(default=None, validation_alias="ASSQUACK_EXPORTS")
-    )
+    exports: (
+        str
+        | Literal[False]
+        | SerializeAsAny[FileSystemDestination | ExportDestination]
+        | None
+    ) = Field(default=None, validation_alias="ASSQUACK_EXPORTS")
 
     @field_validator("attachment_name")
     @classmethod
@@ -132,11 +135,15 @@ class AssquackConfig(_ProcessSettings):
 
     @field_validator("exports", mode="before")
     @classmethod
-    def normalize_exports(cls, value: object) -> ExportDestination | None:
-        if value is None or isinstance(value, ExportDestination):
+    def normalize_exports(
+        cls, value: object
+    ) -> ExportDestination | Literal[False] | None:
+        if value is None or value is False or isinstance(value, ExportDestination):
             return value
         if isinstance(value, list):
-            raise ValueError("exports accepts one destination or None, not a list.")
+            raise ValueError(
+                "exports accepts one destination, False or None, not a list."
+            )
         if isinstance(value, str):
             return FileSystemDestination(base_uri=value)
         return FileSystemDestination.model_validate(value)
@@ -159,6 +166,8 @@ class AssquackConfig(_ProcessSettings):
 
     @property
     def export_destination(self) -> ExportDestination | None:
+        if self.exports is False:
+            return None
         # Validation normalizes path and mapping inputs to a destination.
         assert self.exports is None or isinstance(self.exports, ExportDestination)
         return self.exports

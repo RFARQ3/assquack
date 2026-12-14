@@ -146,7 +146,7 @@ def test_manual_partial_failure_preserves_success_and_releases_state(
     ]
 
 
-def test_disabled_automatic_export_does_not_resolve_manual_defaults(tmp_path):
+def test_asset_without_export_does_not_resolve_manual_defaults(tmp_path):
     @asset("main.orders")
     def orders():
         return [{"id": 1}]
