@@ -44,6 +44,9 @@ the architecture into focused zones so each topic has one owner.
 - [Cache identity for Python arguments](epics/07-runtime-correctness/03-cache-argument-types.md)
   explains how request IDs preserve argument types.
 
+- [Explicit opt-out for automatic exports](epics/07-runtime-correctness/04-automatic-export-opt-out.md)
+  explains why a missing destination must still raise an error.
+
 - [Shared Argument Mutation](potential-defects/shared-argument-mutation.md):
   reproduced cache-correctness issue, caller rule and deferred fix.
 

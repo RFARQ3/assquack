@@ -2,9 +2,9 @@
 
 Status: Historical observation; superseded 27 October 2026
 
-The destination configuration intentionally makes `exports=None` skip automatic exports
-without an error. See [current configuration](../configuration.md#exports). The
-prototype behaviour below is retained as historical context.
+Under the [current rules](../exports.md#automatic-exports), a declared export
+with `exports=None` raises `ExportError`. Only `exports=False` explicitly skips
+automatic exports. The proposal below is historical.
 
 This document records prototype behaviour and does not change the contracts in
 the canonical documentation.

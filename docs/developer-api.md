@@ -124,7 +124,10 @@ For example:
 ```
 
 These two declarations are equivalent. With `export` omitted, the asset has no
-automatic export declaration. Relative export paths retain `assquack://` alias
+automatic export declaration. If you declare an export, supply a destination
+or set `exports=False` to [skip automatic exports](exports.md#automatic-exports).
+A missing destination (`exports=None`) raises `ExportError` even on a cache hit.
+Relative export paths retain `assquack://` alias
 resolution; that behavior does not make them positional decorator arguments.
 
 ## File Type Aliases

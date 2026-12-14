@@ -113,3 +113,5 @@ from the epic phase when implementors need context.
 - [02 Reserved asset schemas](07-runtime-correctness/02-reserved-schemas.md) protects metadata and staging tables from asset writes.
 
 - [03 Cache identity for Python arguments](07-runtime-correctness/03-cache-argument-types.md) distinguishes input types that JSON would otherwise merge.
+
+- [04 Explicit opt-out for automatic exports](07-runtime-correctness/04-automatic-export-opt-out.md) distinguishes a missing destination from a deliberate opt-out.

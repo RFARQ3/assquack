@@ -42,7 +42,7 @@ in its `ExitStack` until cleanup finishes.
 
 | Stage | Work | Recorded result |
 | --- | --- | --- |
-| Resolve | Register the asset/request/run, check cache and prepare exports. | Resolve status; missing export destination fails before ingestion. |
+| Resolve | Register the asset/request/run, check cache and prepare exports. | A declared export needs a destination unless [explicitly disabled](exports.md#automatic-exports), even on a cache hit. |
 | Materialize | Stream producer output into fragments. | Materialize status and incoming count. |
 | Stage | Infer types and load the staging table. | Stage status. |
 | Publish | Replace the maintained table and update its publication. | Publish success, counts, time and pointer committed together. |

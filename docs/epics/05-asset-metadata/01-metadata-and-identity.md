@@ -261,7 +261,7 @@ requirement; follow the repository's pre-release compatibility guidance.
 
 ## Export bug recorded
 
-Current automatic export resolution silently produces no outputs when the
+Before this refactor, automatic export resolution silently produced no outputs when the
 asset decorator supplies export but config.exports is None. Rowan confirmed
 this is a bug to address in this refactor. Approved on 2026-12-10: raise ExportError during resolution, before ingestion, when an export is requested without a configured destination. Explain the missing configuration in the error. Do not silently discard the requested export.
 

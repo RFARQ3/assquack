@@ -358,8 +358,9 @@ holds changing execution state. These are
 typed records/DTOs; their existence does not imply a full domain-driven design.
 [`AssquackConfig`](../src/assquack/_config.py) and its nested settings models
 provide a related boundary for validation and normalization. For example, a
-string export base becomes a `FileSystemDestination`, leaving downstream code
-with one destination object or `None` when automatic exports are disabled.
+string export base becomes a `FileSystemDestination`. Only `False` explicitly
+disables [automatic exports](exports.md#automatic-exports). A missing destination
+(`None`) is an error when an asset declares an export.
 
 ## 17. Cache lookup and resumable export progress
 

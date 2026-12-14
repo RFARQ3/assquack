@@ -5,15 +5,21 @@ import pytest
 from pydantic import ValidationError
 
 from assquack import AssquackConfig, FileSystemDestination, asset
+from assquack._errors import ExportError
 from database_helpers import inspect_database
 
 
-def test_disabled_exports_allow_cache_and_manual_export(tmp_path: Path) -> None:
-    @asset(table="main.groups")
+@pytest.mark.parametrize(
+    ("export", "exports"), [(None, None), ("{missing}.parquet", False)]
+)
+def test_skipping_automatic_exports_allows_cache_and_manual_export(
+    tmp_path: Path, export, exports
+) -> None:
+    @asset(table="main.groups", export=export)
     def groups():
         return [{"id": 1}]
 
-    config = AssquackConfig(home=tmp_path, exports=None)
+    config = AssquackConfig(home=tmp_path, exports=exports)
     result = asyncio.run(groups(assquack_config=config))
     assert asyncio.run(groups.cache_first()(assquack_config=config)).cached
     with inspect_database(config) as db:
@@ -23,6 +29,25 @@ def test_disabled_exports_allow_cache_and_manual_export(tmp_path: Path) -> None:
     assert result.asset.export("parquet") == str(
         tmp_path / "exports/main.groups.parquet"
     )
+
+
+def test_opt_out_keeps_the_declaration_for_later_cached_runs(tmp_path: Path) -> None:
+    @asset("main.orders", export="orders.parquet")
+    def orders():
+        return [{"id": 1}]
+
+    cached_orders = orders.cache_first()
+    asyncio.run(
+        cached_orders(assquack_config=AssquackConfig(home=tmp_path, exports=False))
+    )
+    with pytest.raises(ExportError, match=r"config\.exports"):
+        asyncio.run(
+            cached_orders(assquack_config=AssquackConfig(home=tmp_path, exports=None))
+        )
+
+    config = AssquackConfig(home=tmp_path, exports=str(tmp_path))
+    assert asyncio.run(cached_orders(assquack_config=config)).cached
+    assert (tmp_path / "orders.parquet").exists()
 
 
 def test_changed_destination_exports_cached_table_in_all_formats(

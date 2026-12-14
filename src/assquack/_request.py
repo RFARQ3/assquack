@@ -72,7 +72,10 @@ def resolve_request(
         if operation_name_template is not None
         else name
     )
-    export = export_template
+    # Only False opts out. Keep the declaration when the destination is missing
+    # so a forgotten ASSQUACK_EXPORTS fails before the job can report success
+    # without writing a requested file. See docs/exports.md#automatic-exports.
+    export = None if config.exports is False else export_template
     if isinstance(export, str):
         export = formatter.format(export)
     elif export is not None:

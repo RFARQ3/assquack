@@ -55,18 +55,39 @@ def test_export_lists_are_rejected(monkeypatch, source, count):
     value = [{"base_uri": f"./exports-{index}"} for index in range(count)]
     if source == "environment":
         monkeypatch.setenv("ASSQUACK_EXPORTS", json.dumps(value))
-    with pytest.raises(ValidationError, match="one destination or None"):
+    with pytest.raises(ValidationError, match="one destination, False or None"):
         if source == "environment":
             AssquackConfig()
         else:
             AssquackConfig.model_validate({"exports": value})
 
 
-def test_exports_default_to_disabled_and_environment_null_disables(monkeypatch):
+def test_unset_and_null_mean_no_export_destination(monkeypatch):
     monkeypatch.delenv("ASSQUACK_EXPORTS", raising=False)
-    assert AssquackConfig().export_destination is None
+    assert AssquackConfig().exports is None
     monkeypatch.setenv("ASSQUACK_EXPORTS", "null")
-    assert AssquackConfig().export_destination is None
+    assert AssquackConfig().exports is None
+
+
+def test_false_explicitly_disables_automatic_exports(monkeypatch):
+    monkeypatch.setenv("ASSQUACK_EXPORTS", "false")
+    config = AssquackConfig()
+    assert config.exports is False
+    assert config.export_destination is None
+    assert AssquackConfig(exports=None).exports is None
+    assert AssquackConfig(exports="false").export_destination is not None
+
+    monkeypatch.setenv("ASSQUACK_EXPORTS", "./exports")
+    assert AssquackConfig(exports=False).exports is False
+
+
+@pytest.mark.parametrize("value", [True, 0])
+def test_other_boolean_and_numeric_export_settings_are_rejected(value, monkeypatch):
+    with pytest.raises(ValidationError):
+        AssquackConfig(exports=value)
+    monkeypatch.setenv("ASSQUACK_EXPORTS", json.dumps(value))
+    with pytest.raises(ValidationError):
+        AssquackConfig()
 
 
 def test_export_path_override_and_destination_instances(monkeypatch):

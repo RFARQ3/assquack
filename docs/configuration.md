@@ -319,7 +319,7 @@ multi-threaded use of the global connection are outside Assquack's coordination.
 ## Exports
 
 `AssquackConfig.exports` accepts one path string, `ExportDestination`, filesystem
-mapping, or `None`. Lists are rejected. A path string creates
+mapping, `False`, or `None`. Lists are rejected. A path string creates
 a `FileSystemDestination` with its default `auth="auto"`; no authentication
 setting is needed for an ordinary local export directory:
 
@@ -327,8 +327,13 @@ setting is needed for an ordinary local export directory:
 config = AssquackConfig(exports="E:/data/namely/exports")
 ```
 
-The default is `None`: no automatic exports, even when an asset
-has an export declaration. This does not prevent materialization or cache hits.
+The default is `None`. An asset without an export declaration runs normally.
+If the asset declares an export, a missing destination raises `ExportError`
+during Resolve, before running the producer or returning cached data.
+To deliberately skip automatic exports, use
+`AssquackConfig(exports=False)` or `ASSQUACK_EXPORTS=false`. See
+[Automatic exports](exports.md#automatic-exports) for why this distinction matters.
+
 The supplied destination is `FileSystemDestination(base_uri, auth)`, constructed
 with keyword arguments. `base_uri` is required; `auth` defaults to `"auto"`.
 Formats belong to asset declarations, not destinations.
@@ -347,7 +352,7 @@ result = await orders(assquack_config=config)
 
 The destination resolves the declaration and writes pipe formats in declaration
 order. Relative and `assquack://` aliases resolve under its base; absolute paths and concrete URIs keep their
-location. Resolution freezes the actual write path before cache lookup or writing.
+location. Resolution freezes the actual write path before writing.
 Changing the destination or its credentials between runs changes the fingerprint,
 so a previous export does not satisfy the new configuration. See
 [Exports](exports.md) for credential capture, lifetime, and fingerprint semantics.
@@ -364,8 +369,10 @@ Use a JSON object for explicit options. `auth` is optional and defaults to `"aut
 {"base_uri": "./exports", "auth": "auto"}
 ```
 
-Direct values override this environment variable; `exports=None` explicitly
-disables automatic exports. The environment value `null` also disables them.
+Use the JSON literal `false` in the environment to disable automatic exports.
+In Python, `exports=False` disables them while `exports="false"` names a directory.
+Direct values override the environment. `exports=None` clears any configured
+destination. An unset variable and JSON `null` also mean no destination.
 JSON arrays, including empty and single-item arrays, are rejected.
 Mapping inputs construct filesystem destinations.
 Custom destination types are supplied as Python `ExportDestination` instances.
@@ -378,7 +385,7 @@ variables are not interpreted. There are no `enabled`, `default_format`,
 `snapshot_runs`, `options`, writer or adapter selectors. Unknown destination
 fields fail validation. Snapshots and custom COPY options remain unsupported.
 
-`result.asset.export(destination)` explicitly exports even with `exports=None`.
+`result.asset.export(destination)` works with `exports=False` or `exports=None`.
 It uses the supplied string or destination object independently of automatic
 export configuration. Strings use `auth="auto"` and resolve relative to
 `<home>/exports`. Filesystem objects provide `base_uri`, `auth`, and optional
@@ -419,7 +426,7 @@ credential-chain authentication. SAS can supply the account for a short URI.
 ### SAS Environment Inputs And Selection
 
 `FileSystemDestination.resolve()` reads each candidate environment
-input once before cache lookup. Azure `auto` considers the credential chain first,
+input once during export resolution. Azure `auto` considers the credential chain first,
 then SAS if no chain input combination is complete. Explicit `sas` reads only its
 own inputs:
 
@@ -615,6 +622,6 @@ cached publication. Existing shared DuckDB connection constraints still apply:
 recording a changed config does not bypass engine validation or reconfigure an
 already attached engine. Change deployment-level engine settings between processes.
 
-Requesting an automatic export without a configured destination raises
+Unless explicitly disabled with `False`, a declaration without a destination raises
 `ExportError` during resolution, before ingestion. No export declaration means
 no automatic export is requested.
